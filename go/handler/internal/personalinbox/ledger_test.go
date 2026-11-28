@@ -168,7 +168,7 @@ func TestLedgerMatchesOnlyKnownMerchantAndOrderReference(t *testing.T) {
 	ctx := context.Background()
 	service.Config.LedgerURL = "https://ledger.example"
 	service.Config.LedgerTarget = "ledger-log"
-	for _, id := range []string{"one", "two", "other", "refund"} {
+	for _, id := range []string{"one", "two", "other", "refund", "renewal"} {
 		if err := service.Store.insertMessage(ctx, Message{ID: id, LedgerEligible: true}); err != nil {
 			t.Fatal(err)
 		}
@@ -193,10 +193,11 @@ func TestLedgerMatchesOnlyKnownMerchantAndOrderReference(t *testing.T) {
 	result("two", "shop", "payment")
 	result("other", "Another shop", "payment")
 	result("refund", "Shop", "refund")
+	result("renewal", "Shop", "commitment")
 	for _, tc := range []struct {
 		id   string
 		want bool
-	}{{"two", true}, {"other", false}, {"refund", false}} {
+	}{{"two", true}, {"other", false}, {"refund", false}, {"renewal", false}} {
 		effects, err := service.Store.effects(ctx, "id=?", tc.id+":ledger")
 		if err != nil || len(effects) != 1 {
 			t.Fatal(err)

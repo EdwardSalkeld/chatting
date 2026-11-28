@@ -241,7 +241,8 @@ def extract_ledger(
         "never paid. Card is a name and at most the last four digits; omit any full number. "
         "status: unknown, expected, ordered, paid, cancelled, refunded or failed. "
         "kind: payment, refund or commitment. Category is a short useful spending category. "
-        "order_reference is the exact order or invoice reference explicitly in the email, never guess it.",
+        "order_reference is the exact order or invoice reference explicitly in the email, never guess it; "
+        "do not use an account, customer or subscription identifier as an order reference.",
         screened,
         LEDGER_SCHEMA,
         model=summary_model,

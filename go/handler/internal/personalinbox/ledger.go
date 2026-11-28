@@ -134,7 +134,7 @@ func (service *Service) ledgerResult(ctx context.Context, raw []byte) (bool, err
 		id := sha256.Sum256([]byte(service.Config.Account + "\x00" + m.ID))
 		payload := map[string]any{"event_id": fmt.Sprintf("mail:%x", id), "fields": fields}
 		refKey := ""
-		if fields.Merchant != "" && fields.Kind != "refund" && ledgerReference.MatchString(result.OrderReference) && ledgerDigits.MatchString(result.OrderReference) {
+		if fields.Merchant != "" && fields.Kind == "payment" && fields.Status != "expected" && ledgerReference.MatchString(result.OrderReference) && ledgerDigits.MatchString(result.OrderReference) {
 			ref := sha256.Sum256([]byte(service.Config.Account + "\x00" + strings.ToLower(strings.TrimSpace(fields.Merchant)) + "\x00" + strings.ToLower(result.OrderReference)))
 			refKey = fmt.Sprintf("%x", ref)
 			var entryID int64

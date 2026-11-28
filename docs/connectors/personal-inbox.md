@@ -339,8 +339,9 @@ the same event. A rejected event is held for reconciliation; a successful
 receipt and its Telegram notification are stored together. Telegram failures
 remain visible as uncertain effects rather than being silently discarded.
 An explicit order or invoice reference and exact merchant name may link later
-payment updates; ambiguous collisions disable that match, and refunds are
-recorded separately. Manual ledger corrections remain locked by the ledger.
+payment updates; ambiguous collisions disable that match, and refunds and
+upcoming commitments are recorded separately. Manual ledger corrections
+remain locked by the ledger.
 The `ledger_publish` cycle step exposes extraction problems in the existing
 personal inbox health view.
 
