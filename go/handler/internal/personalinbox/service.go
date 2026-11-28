@@ -258,7 +258,7 @@ func (service *Service) Cycle(ctx context.Context) error {
 		service.Folders.Forget()
 		return err
 	}
-	if _, err := service.Store.db.ExecContext(ctx, `UPDATE inbox_effects SET data=json_set(data,'$.status','uncertain','$.note','interrupted before durable receipt') WHERE json_extract(data,'$.status')='inflight'`); err != nil {
+	if _, err := service.Store.db.ExecContext(ctx, `UPDATE inbox_effects SET data=json_set(data,'$.status',CASE WHEN json_extract(data,'$.kind')='ledger' THEN 'pending' ELSE 'uncertain' END,'$.note','interrupted before durable receipt') WHERE json_extract(data,'$.status')='inflight'`); err != nil {
 		return err
 	}
 	for _, queue := range []string{TasksQueue, ResultsQueue, DeadQueue} {
@@ -280,7 +280,7 @@ func (service *Service) Cycle(ctx context.Context) error {
 		name string
 		run  func(context.Context) error
 	}{
-		{"results", service.results}, {"ingest", service.ingest}, {"publish", service.publish},
+		{"results", service.results}, {"ingest", service.ingest}, {"publish", service.publish}, {"ledger_publish", service.publishLedger},
 		{"digest", service.digest}, {"perform", service.perform},
 	}
 	stamp := service.Now().UTC().Format(time.RFC3339)
@@ -298,7 +298,7 @@ func (service *Service) Cycle(ctx context.Context) error {
 	return errors.Join(failures...)
 }
 
-func (service *Service) store(ctx context.Context, inbox string, ids []string) error {
+func (service *Service) store(ctx context.Context, inbox string, ids []string, ledgerEligible bool) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -315,7 +315,10 @@ func (service *Service) store(ctx context.Context, inbox string, ids []string) e
 		view, body := mail(email)
 		message := Message{ID: email.ID, ThreadID: email.ThreadID, Mail: view,
 			BodyHTML: body.HTML, BodyTruncated: body.Truncated,
-			BodyChars: len([]rune(view.Body)), Created: service.Now().Unix()}
+			BodyChars: len([]rune(view.Body)), Created: service.Now().Unix(), LedgerEligible: ledgerEligible && service.Config.LedgerURL != ""}
+		if message.LedgerEligible {
+			message.LedgerEndpoint = service.Config.LedgerURL
+		}
 		if err := service.Store.insertMessage(ctx, message); err != nil {
 			return err
 		}
@@ -348,7 +351,7 @@ func (service *Service) ingest(ctx context.Context) error {
 	}
 	// Every created id in this batch is stored before the state advances, so an
 	// interruption replays them; inserts ignore ids already held.
-	if err := service.store(ctx, inbox, changes.Created); err != nil {
+	if err := service.store(ctx, inbox, changes.Created, true); err != nil {
 		return err
 	}
 	if changes.NewState == "" {
@@ -382,7 +385,7 @@ func (service *Service) baseline(ctx context.Context, inbox string) error {
 	}
 	for start := 0; start < len(ids); start += ChangesPerPass {
 		end := min(start+ChangesPerPass, len(ids))
-		if err := service.store(ctx, inbox, ids[start:end]); err != nil {
+		if err := service.store(ctx, inbox, ids[start:end], false); err != nil {
 			return err
 		}
 	}
@@ -439,6 +442,8 @@ func (service *Service) results(ctx context.Context) error {
 			invalid, err = service.classificationResult(ctx, raw)
 		case "personal_inbox.digest_result.v1":
 			invalid, err = service.digestResult(ctx, raw)
+		case "personal_inbox.ledger_result.v1":
+			invalid, err = service.ledgerResult(ctx, raw)
 		default:
 			invalid = true
 		}
@@ -832,7 +837,15 @@ func (service *Service) perform(ctx context.Context) error {
 			return err
 		}
 		receipt, err := service.Performer.Perform(ctx, effect)
-		if err != nil {
+		if errors.Is(err, errLedgerRejected) && effect.Kind == "ledger" {
+			effect.Status = "uncertain"
+			effect.Note = "ledger rejected event; inspect before resolving"
+			failures = append(failures, errors.New("ledger event rejected"))
+		} else if err != nil && effect.Kind == "ledger" {
+			effect.Status = "pending"
+			effect.Note = "ledger delivery failed; will retry"
+			failures = append(failures, errors.New("ledger delivery failed"))
+		} else if err != nil {
 			effect.Status = "uncertain"
 			effect.Note = "external outcome unknown; inspect destination before resolving"
 			log.Printf("personal_inbox_effect_uncertain id=%s kind=%s", effect.ID, effect.Kind)
@@ -842,6 +855,12 @@ func (service *Service) perform(ctx context.Context) error {
 			effect.Receipt = receipt
 		}
 		// Failure here leaves inflight durable. Startup converts it to uncertain.
+		if effect.Kind == "ledger" && (err == nil || errors.Is(err, errLedgerRejected)) {
+			if err := service.Store.saveLedgerReceipt(ctx, effect, service.Config.LedgerTarget); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := service.Store.saveEffect(ctx, effect); err != nil {
 			return err
 		}

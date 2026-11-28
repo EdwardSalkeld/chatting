@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +43,10 @@ type Config struct {
 	OrdersTarget string   `json:"orders_telegram_target"`
 	ActionTarget string   `json:"action_telegram_target"`
 	DigestTarget string   `json:"digest_telegram_target"`
+	// Ledger notification destination is independent of the order channel.
+	LedgerTarget   string `json:"ledger_telegram_target"`
+	LedgerURL      string `json:"ledger_url"`
+	LedgerTokenEnv string `json:"ledger_token_env"`
 	// DigestAt is a wall-clock time of day, "HH:MM" in Timezone. The digest is
 	// a daily round-up at a time the reader chose, not a per-message delay.
 	DigestAt string `json:"digest_at"`
@@ -107,6 +112,12 @@ func (config Config) Validate() error {
 	}
 	if config.LinearTeam != "" && !safeValue(config.LinearTeam) {
 		return errors.New("personal_inbox linear_team_id must not contain control characters")
+	}
+	if config.LedgerURL != "" || config.LedgerTarget != "" || config.LedgerTokenEnv != "" {
+		endpoint, err := url.Parse(config.LedgerURL)
+		if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/") || !safeValue(config.LedgerTarget) || !safeValue(config.LedgerTokenEnv) {
+			return errors.New("personal_inbox ledger requires an HTTPS URL, token environment variable and Telegram destination")
+		}
 	}
 	if _, _, err := config.DigestTime(); err != nil {
 		return err

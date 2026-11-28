@@ -39,12 +39,13 @@ def identify(task: object) -> None:
     kind = task.get("kind")
     if not isinstance(kind, str) or kind not in {
         "personal_inbox.classify.v1",
+        "personal_inbox.ledger_extract.v1",
         "personal_inbox.digest.v1",
     }:
         return
     context.kind = kind
     identity = task.get(
-        "message_id" if kind == "personal_inbox.classify.v1" else "digest_id"
+        "digest_id" if kind == "personal_inbox.digest.v1" else "message_id"
     )
     if isinstance(identity, str):
         context.task_ref = hashlib.sha256((kind + ":" + identity).encode()).hexdigest()[
