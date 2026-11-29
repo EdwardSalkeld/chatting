@@ -19,14 +19,19 @@ type Message struct {
 	ThreadID string `json:"thread_id,omitempty"`
 	Mail     Mail   `json:"mail"`
 	// What the body looked like before the model saw it, for diagnosis.
-	BodyHTML       bool            `json:"body_html,omitempty"`
-	BodyTruncated  bool            `json:"body_truncated,omitempty"`
-	BodyChars      int             `json:"body_chars,omitempty"`
-	Classification *Classification `json:"classification,omitempty"`
-	Created        int64           `json:"created"`
-	Published      int64           `json:"published"`
-	Attempts       int             `json:"attempts,omitempty"`
-	DigestID       string          `json:"digest_id,omitempty"`
+	BodyHTML        bool            `json:"body_html,omitempty"`
+	BodyTruncated   bool            `json:"body_truncated,omitempty"`
+	BodyChars       int             `json:"body_chars,omitempty"`
+	Classification  *Classification `json:"classification,omitempty"`
+	Created         int64           `json:"created"`
+	Published       int64           `json:"published"`
+	Attempts        int             `json:"attempts,omitempty"`
+	DigestID        string          `json:"digest_id,omitempty"`
+	LedgerEligible  bool            `json:"ledger_eligible,omitempty"`
+	LedgerPublished int64           `json:"ledger_published,omitempty"`
+	LedgerDone      bool            `json:"ledger_done,omitempty"`
+	LedgerAttempts  int             `json:"ledger_attempts,omitempty"`
+	LedgerEndpoint  string          `json:"ledger_endpoint,omitempty"`
 }
 
 type Effect struct {
@@ -39,6 +44,7 @@ type Effect struct {
 	Status    string `json:"status"`
 	Receipt   string `json:"receipt,omitempty"`
 	Note      string `json:"note,omitempty"`
+	LedgerRef string `json:"ledger_ref,omitempty"`
 }
 
 type Store struct {
@@ -80,11 +86,12 @@ func Open(path string) (*Store, error) {
 		CREATE TABLE IF NOT EXISTS inbox_messages (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS inbox_effects (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS inbox_digests (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+		CREATE TABLE IF NOT EXISTS inbox_ledger_refs (id TEXT PRIMARY KEY, entry_id INTEGER NOT NULL);
 		CREATE INDEX IF NOT EXISTS inbox_messages_unclassified ON inbox_messages(json_extract(data,'$.classification'),json_extract(data,'$.published'));
 		CREATE INDEX IF NOT EXISTS inbox_messages_digest ON inbox_messages(json_extract(data,'$.classification.category'),json_extract(data,'$.digest_id'),json_extract(data,'$.created'));
 		CREATE INDEX IF NOT EXISTS inbox_effects_status ON inbox_effects(json_extract(data,'$.status'));
 		CREATE INDEX IF NOT EXISTS inbox_effects_message ON inbox_effects(json_extract(data,'$.message_id'));
-		UPDATE inbox_effects SET data=json_set(data, '$.status', 'uncertain', '$.note', 'interrupted before durable receipt') WHERE json_extract(data, '$.status')='inflight';`)
+		UPDATE inbox_effects SET data=json_set(data, '$.status', CASE WHEN json_extract(data, '$.kind')='ledger' THEN 'pending' ELSE 'uncertain' END, '$.note', 'interrupted before durable receipt') WHERE json_extract(data, '$.status')='inflight';`)
 	if err != nil {
 		_ = db.Close()
 		return nil, err

@@ -315,6 +315,36 @@ The handler alone receives:
 The worker never receives mailbox, Telegram or Linear credentials; its own are
 listed under **Worker boundary** above.
 
+### Spend ledger integration
+
+The optional `ledger_url`, `ledger_token_env`, and `ledger_telegram_target`
+settings are configured together. `ledger_url` is the HTTPS base URL of the
+ledger. The handler reads the ingestion bearer token from the named environment
+variable; the worker never receives it. The Telegram destination is independent
+of the existing order destination and may be set to the same chat.
+
+Newly discovered mail is screened for authentication and instructions aimed at
+the automation before a constrained extraction call. Both screen and extractor
+see the same first 8,000 characters of cleaned body text; details beyond that
+are not extracted. The extractor considers
+all inbox categories, including renewal notices and failed payments, and sends
+only structured facts; it does not send raw mail or full card numbers to the
+ledger. Amounts must be decimal strings, dates ISO dates and currencies three
+uppercase letters. Missing facts remain blank and new entries require review.
+Existing baseline/backfill mail is not processed for the ledger.
+
+The handler durably freezes one event per message, with an identity derived
+from the account and message ID. It retries ambiguous network failures with
+the same event. A rejected event is held for reconciliation; a successful
+receipt and its Telegram notification are stored together. Telegram failures
+remain visible as uncertain effects rather than being silently discarded.
+An explicit order or invoice reference and exact merchant name may link later
+payment updates; ambiguous collisions disable that match, and refunds and
+upcoming commitments are recorded separately. Manual ledger corrections
+remain locked by the ledger.
+The `ledger_publish` cycle step exposes extraction problems in the existing
+personal inbox health view.
+
 `dry_run: true` records effects as previews instead of performing them, but
 still sends mail to the model providers. Setting it pauses pending live
 effects, and previews are never replayed when it is cleared. Clearing a folder

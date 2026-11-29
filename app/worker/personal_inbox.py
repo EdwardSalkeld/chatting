@@ -33,6 +33,7 @@ from app.personal_inbox import (
     TASKS_QUEUE,
     classify,
     digest_lines,
+    extract_ledger,
     validate_digest_task,
     validate_task,
 )
@@ -47,6 +48,15 @@ def prepare(
     if not isinstance(task, dict):
         return None
     kind = task.get("kind")
+    if kind == "personal_inbox.ledger_extract.v1":
+        validate_task({**task, "kind": "personal_inbox.classify.v1"})
+        return "ledger:" + task["message_id"], lambda: diagnostics.at_stage(
+            "ledger_extract",
+            extract_ledger,
+            task,
+            jev_key=jev_key,
+            summary_model=summary_model,
+        )
     if kind == "personal_inbox.classify.v1":
         validate_task(task)
 

@@ -89,3 +89,22 @@ func TestTicketingIsOptional(t *testing.T) {
 		t.Fatalf("%v %v", err, config.CreatesTickets())
 	}
 }
+
+func TestLedgerConfigurationMustBeCompleteAndHTTPS(t *testing.T) {
+	c := validConfig()
+	c.LedgerURL = "https://ledger.example"
+	if c.Validate() == nil {
+		t.Fatal("partial ledger configuration accepted")
+	}
+	c.LedgerTarget = "orders"
+	c.LedgerTokenEnv = "LEDGER_TOKEN"
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"http://ledger.example", "https://", "https://user@ledger.example", "https://ledger.example/path", "https://ledger.example?token=x"} {
+		c.LedgerURL = bad
+		if c.Validate() == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}

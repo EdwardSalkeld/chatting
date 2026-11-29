@@ -30,6 +30,13 @@ func newPersonalInbox(config handlerconfig.Config, broker *bbmb.Adapter) (*perso
 		return nil, errors.New("personal inbox JMAP token is missing")
 	}
 	telegram := os.Getenv(config.TelegramBotTokenEnv)
+	ledgerToken := ""
+	if personal.LedgerURL != "" {
+		ledgerToken = os.Getenv(personal.LedgerTokenEnv)
+		if ledgerToken == "" {
+			return nil, errors.New("personal inbox ledger token is missing")
+		}
+	}
 	if !personal.DryRun && telegram == "" {
 		return nil, errors.New("personal inbox live mode requires the Telegram bot token")
 	}
@@ -61,6 +68,7 @@ func newPersonalInbox(config handlerconfig.Config, broker *bbmb.Adapter) (*perso
 	service.Performer = &personalinbox.HandlerPerformer{Config: personal, Mail: mail, Folders: resolver,
 		HTTP:          &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		TelegramToken: telegram, TelegramBase: config.TelegramAPIBaseURL,
-		LinearKey: linearKey, LinearURL: "https://api.linear.app/graphql"}
+		LedgerToken: ledgerToken,
+		LinearKey:   linearKey, LinearURL: "https://api.linear.app/graphql"}
 	return service, nil
 }

@@ -21,6 +21,38 @@ type HandlerPerformer struct {
 	TelegramBase  string
 	LinearKey     string
 	LinearURL     string
+	LedgerToken   string
+}
+
+var errLedgerRejected = errors.New("ledger rejected event; review required")
+
+func (performer *HandlerPerformer) sendLedger(ctx context.Context, effect Effect) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(effect.Target, "/")+"/api/ingest", strings.NewReader(effect.Body))
+	if err != nil {
+		return "", errLedgerRejected
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+performer.LedgerToken)
+	response, err := performer.HTTP.Do(request)
+	if err != nil {
+		return "", errors.New("ledger connection failed")
+	}
+	defer response.Body.Close()
+	if response.StatusCode == http.StatusBadRequest || response.StatusCode == http.StatusConflict || response.StatusCode == http.StatusUnprocessableEntity {
+		return "", errLedgerRejected
+	}
+	if response.StatusCode != http.StatusOK {
+		return "", errors.New("ledger unavailable")
+	}
+	var result struct {
+		Entry struct {
+			ID int64 `json:"id"`
+		} `json:"entry"`
+	}
+	if json.NewDecoder(io.LimitReader(response.Body, 1024*1024)).Decode(&result) != nil || result.Entry.ID <= 0 {
+		return "", errors.New("ledger receipt missing")
+	}
+	return fmt.Sprint(result.Entry.ID), nil
 }
 
 func (performer *HandlerPerformer) post(ctx context.Context, endpoint string, value any, authorization string, result any) error {
@@ -53,7 +85,7 @@ func (performer *HandlerPerformer) post(ctx context.Context, endpoint string, va
 func (performer *HandlerPerformer) Perform(ctx context.Context, effect Effect) (string, error) {
 	switch effect.Kind {
 	case "telegram":
-		if effect.Target != performer.Config.OrdersTarget && effect.Target != performer.Config.ActionTarget && effect.Target != performer.Config.DigestTarget {
+		if effect.Target != performer.Config.OrdersTarget && effect.Target != performer.Config.ActionTarget && effect.Target != performer.Config.DigestTarget && effect.Target != performer.Config.LedgerTarget {
 			return "", errors.New("destination no longer approved")
 		}
 		var result struct {
@@ -73,6 +105,11 @@ func (performer *HandlerPerformer) Perform(ctx context.Context, effect Effect) (
 		return fmt.Sprint(result.Result.MessageID), nil
 	case "linear":
 		return performer.linear(ctx, effect)
+	case "ledger":
+		if effect.Target != performer.Config.LedgerURL || performer.LedgerToken == "" {
+			return "", errors.New("ledger destination or token unavailable")
+		}
+		return performer.sendLedger(ctx, effect)
 	case "file":
 		// The destination is re-checked against configuration at the moment of
 		// the call, so clearing a folder stops mail being filed into it even if

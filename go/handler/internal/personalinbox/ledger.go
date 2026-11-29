@@ -1,0 +1,240 @@
+package personalinbox
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+)
+
+var ledgerAmount = regexp.MustCompile(`^\d{1,14}(\.\d{1,4})?$`)
+var ledgerCurrency = regexp.MustCompile(`^[A-Z]{3}$`)
+var ledgerDigits = regexp.MustCompile(`[0-9]`)
+var ledgerReference = regexp.MustCompile(`^[A-Za-z0-9_-]{4,80}$`)
+
+type ledgerFields struct {
+	Merchant    string `json:"merchant,omitempty"`
+	Description string `json:"description,omitempty"`
+	Amount      string `json:"amount,omitempty"`
+	Currency    string `json:"currency,omitempty"`
+	Date        string `json:"date,omitempty"`
+	Category    string `json:"category,omitempty"`
+	Card        string `json:"card,omitempty"`
+	Status      string `json:"status,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	NeedsReview bool   `json:"needs_review"`
+	SourceURL   string `json:"source_url,omitempty"`
+}
+
+func (f ledgerFields) valid() bool {
+	cardDigits := 0
+	for _, r := range f.Card {
+		if unicode.IsDigit(r) {
+			cardDigits++
+		}
+	}
+	if len(f.Merchant) > 200 || len(f.Description) > 500 || len(f.Category) > 100 || len(f.Card) > 100 || cardDigits > 4 {
+		return false
+	}
+	if strings.ContainsAny(f.Merchant+f.Description+f.Category+f.Card, "\r\n\x00") {
+		return false
+	}
+	if f.Amount != "" && !ledgerAmount.MatchString(f.Amount) {
+		return false
+	}
+	if f.Currency != "" && !ledgerCurrency.MatchString(f.Currency) {
+		return false
+	}
+	if f.Date != "" {
+		if _, err := time.Parse("2006-01-02", f.Date); err != nil {
+			return false
+		}
+	}
+	switch f.Status {
+	case "unknown", "expected", "ordered", "paid", "cancelled", "refunded", "failed":
+	default:
+		return false
+	}
+	switch f.Kind {
+	case "payment", "refund", "commitment":
+	default:
+		return false
+	}
+	return f.NeedsReview && f.SourceURL == ""
+}
+
+func (service *Service) publishLedger(ctx context.Context) error {
+	if service.Config.LedgerURL == "" {
+		return nil
+	}
+	messages, err := service.Store.messages(ctx, "json_extract(data,'$.ledger_eligible')=1 AND COALESCE(json_extract(data,'$.ledger_done'),0)=0 AND COALESCE(json_extract(data,'$.ledger_published'),0)<=?", service.Now().Unix()-600)
+	if err != nil {
+		return err
+	}
+	for _, m := range messages {
+		payload := map[string]any{"kind": "personal_inbox.ledger_extract.v1", "message_id": m.ID, "work_item_id": "personal-inbox:" + service.Config.Account, "mail": m.Mail}
+		if _, err := service.Broker.PublishJSON(ctx, TasksQueue, payload); err != nil {
+			return fmt.Errorf("ledger extraction publish failed")
+		}
+		m.LedgerPublished = service.Now().Unix()
+		m.LedgerAttempts++
+		if err := service.Store.saveMessage(ctx, m, nil); err != nil {
+			return err
+		}
+	}
+	var stuck int
+	if err := service.Store.db.QueryRowContext(ctx, `SELECT count(*) FROM inbox_messages WHERE json_extract(data,'$.ledger_eligible')=1 AND COALESCE(json_extract(data,'$.ledger_done'),0)=0 AND COALESCE(json_extract(data,'$.ledger_attempts'),0)>?`, StuckAttempts).Scan(&stuck); err != nil {
+		return err
+	}
+	if stuck > 0 {
+		return fmt.Errorf("%d ledger extractions have not completed", stuck)
+	}
+	return nil
+}
+
+func (service *Service) ledgerResult(ctx context.Context, raw []byte) (bool, error) {
+	var result struct {
+		Kind           string          `json:"kind"`
+		MessageID      string          `json:"message_id"`
+		Relevant       *bool           `json:"relevant"`
+		OrderReference string          `json:"order_reference"`
+		Fields         json.RawMessage `json:"fields"`
+	}
+	if strictJSON(raw, &result) != nil {
+		return true, nil
+	}
+	if result.Relevant == nil || result.Fields == nil {
+		return true, nil
+	}
+	messages, err := service.Store.messages(ctx, "id=?", result.MessageID)
+	if err != nil {
+		return false, err
+	}
+	if len(messages) != 1 || !messages[0].LedgerEligible {
+		return true, nil
+	}
+	m := messages[0]
+	if m.LedgerDone {
+		return false, nil
+	}
+	var effects []Effect
+	if *result.Relevant {
+		var fields ledgerFields
+		if strictJSON(result.Fields, &fields) != nil || !fields.valid() {
+			return true, nil
+		}
+		fields.SourceURL = service.link(m, "")
+		id := sha256.Sum256([]byte(service.Config.Account + "\x00" + m.ID))
+		payload := map[string]any{"event_id": fmt.Sprintf("mail:%x", id), "fields": fields}
+		refKey := ""
+		if fields.Merchant != "" && fields.Kind == "payment" && fields.Status != "expected" && ledgerReference.MatchString(result.OrderReference) && ledgerDigits.MatchString(result.OrderReference) {
+			ref := sha256.Sum256([]byte(service.Config.Account + "\x00" + strings.ToLower(strings.TrimSpace(fields.Merchant)) + "\x00" + strings.ToLower(result.OrderReference)))
+			refKey = fmt.Sprintf("%x", ref)
+			var entryID int64
+			err := service.Store.db.QueryRowContext(ctx, "SELECT entry_id FROM inbox_ledger_refs WHERE id=?", refKey).Scan(&entryID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return false, err
+			}
+			if err == nil && entryID > 0 {
+				payload["entry_id"] = entryID
+				// A shipment with no explicit status must not downgrade a paid
+				// entry, nor turn a commitment into a payment by default.
+				if fields.Status == "unknown" {
+					fields.Status = ""
+					if fields.Kind == "payment" {
+						fields.Kind = ""
+					}
+					payload["fields"] = fields
+				}
+			}
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return false, err
+		}
+		status := "pending"
+		if service.Config.DryRun {
+			status = "preview"
+		}
+		target := m.LedgerEndpoint
+		if target == "" {
+			target = service.Config.LedgerURL
+		}
+		if target == "" {
+			return false, fmt.Errorf("ledger destination unavailable")
+		}
+		effects = append(effects, Effect{ID: m.ID + ":ledger", MessageID: m.ID, Kind: "ledger", Target: target, Body: string(body), Status: status, LedgerRef: refKey})
+	}
+	m.LedgerDone = true
+	return false, service.Store.saveMessage(ctx, m, effects)
+}
+
+// Commit the accepted receipt and its notification together, so a crash after
+// the ledger accepts an event cannot silently lose the user's Telegram log.
+func (store *Store) saveLedgerReceipt(ctx context.Context, effect Effect, target string) error {
+	var payload struct {
+		Fields ledgerFields `json:"fields"`
+	}
+	if err := json.Unmarshal([]byte(effect.Body), &payload); err != nil {
+		return err
+	}
+	fields := payload.Fields
+	body := "Sent to spend ledger"
+	if effect.Status != "done" {
+		body = "Spend ledger rejected an email; review required"
+	}
+	if fields.Merchant != "" {
+		body += "\nMerchant: " + fields.Merchant
+	}
+	if fields.Description != "" {
+		body += "\nFor: " + fields.Description
+	}
+	if fields.Amount != "" {
+		body += "\nAmount: " + fields.Amount + " " + fields.Currency
+	}
+	if fields.Date != "" {
+		body += "\nDate: " + fields.Date
+	}
+	if fields.Category != "" {
+		body += "\nCategory: " + fields.Category
+	}
+	if fields.Card != "" {
+		body += "\nCard: " + fields.Card
+	}
+	if fields.Status != "" {
+		body += "\nStatus: " + fields.Status
+	}
+	if fields.SourceURL != "" {
+		body += "\n" + fields.SourceURL
+	}
+	notice := Effect{ID: effect.MessageID + ":ledger-telegram", MessageID: effect.MessageID, Kind: "telegram", Target: target, Body: body, Status: "pending"}
+	tx, err := store.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := saveJSON(ctx, tx, "inbox_effects", effect.ID, effect); err != nil {
+		return err
+	}
+	if err := saveJSON(ctx, tx, "inbox_effects", notice.ID, notice); err != nil {
+		return err
+	}
+	if effect.LedgerRef != "" && effect.Status == "done" {
+		entryID, err := strconv.ParseInt(effect.Receipt, 10, 64)
+		if err != nil || entryID <= 0 {
+			return fmt.Errorf("invalid ledger receipt")
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO inbox_ledger_refs(id,entry_id) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET entry_id=CASE WHEN entry_id=excluded.entry_id THEN entry_id ELSE -1 END`, effect.LedgerRef, entryID)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
