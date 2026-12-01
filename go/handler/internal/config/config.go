@@ -26,44 +26,45 @@ const (
 )
 
 type Config struct {
-	SecretsWorkspaceRoot             string
-	SecretsPublicBaseURL             string
-	SecretsWorkerURL                 string
-	MaintenanceCron                  string
-	RetentionDays                    int
-	PersonalInbox                    *personalinbox.Config
-	BBMBAddress                      string
-	DBPath                           string
-	MaxLoops                         int
-	PollIntervalSeconds              float64
-	MetricsHost                      string
-	MetricsPort                      int
-	EgressHTTPPort                   int
-	WebhookHTTPPort                  int
-	GitHubWebhookSecretEnv           string
-	GitHubWebhookLogin               string
-	GitHubWebhookDeliveryEnabled     bool
-	GitHubWebhookSelfLogins          []string
-	GitHubWebhookTrustedSenders      []string
-	GitHubWebhookReleaseRepositories []string
-	InstructionsRepository           string
-	EgressAttachmentAllowedDirs      []string
-	AllowedEgressChannels            []string
-	ContextRefs                      []string
-	IMAPHost                         string
-	IMAPPort                         int
-	IMAPUsername                     string
-	IMAPPasswordEnv                  string
-	IMAPMailbox                      string
-	IMAPSearch                       string
-	IMAPUseSSL                       bool
-	SMTPHost                         string
-	SMTPPort                         int
-	SMTPUsername                     string
-	SMTPPasswordEnv                  string
-	SMTPFrom                         string
-	SMTPStartTLS                     bool
-	SMTPUseSSL                       bool
+	SecretsWorkspaceRoot                   string
+	SecretsPublicBaseURL                   string
+	SecretsWorkerURL                       string
+	MaintenanceCron                        string
+	RetentionDays                          int
+	PersonalInbox                          *personalinbox.Config
+	BBMBAddress                            string
+	DBPath                                 string
+	MaxLoops                               int
+	PollIntervalSeconds                    float64
+	MetricsHost                            string
+	MetricsPort                            int
+	EgressHTTPPort                         int
+	WebhookHTTPPort                        int
+	GitHubWebhookSecretEnv                 string
+	GitHubWebhookLogin                     string
+	GitHubWebhookDeliveryEnabled           bool
+	GitHubWebhookSelfLogins                []string
+	GitHubWebhookTrustedSenders            []string
+	GitHubWebhookReleaseRepositories       []string
+	GitHubWebhookUnownedFailureAlertChatID string
+	InstructionsRepository                 string
+	EgressAttachmentAllowedDirs            []string
+	AllowedEgressChannels                  []string
+	ContextRefs                            []string
+	IMAPHost                               string
+	IMAPPort                               int
+	IMAPUsername                           string
+	IMAPPasswordEnv                        string
+	IMAPMailbox                            string
+	IMAPSearch                             string
+	IMAPUseSSL                             bool
+	SMTPHost                               string
+	SMTPPort                               int
+	SMTPUsername                           string
+	SMTPPasswordEnv                        string
+	SMTPFrom                               string
+	SMTPStartTLS                           bool
+	SMTPUseSSL                             bool
 
 	TelegramEnabled              bool
 	TelegramBotTokenEnv          string
@@ -264,6 +265,7 @@ func (c *Config) fields(payload map[string]json.RawMessage) []field {
 		list(&c.GitHubWebhookSelfLogins, "github_webhook_self_logins"),
 		list(&c.GitHubWebhookTrustedSenders, "github_webhook_trusted_senders"),
 		list(&c.GitHubWebhookReleaseRepositories, "github_webhook_release_repositories"),
+		str(&c.GitHubWebhookUnownedFailureAlertChatID, "github_webhook_unowned_failure_alert_chat_id"),
 		str(&c.InstructionsRepository, "instructions_repository"),
 		list(&c.EgressAttachmentAllowedDirs, "egress_attachment_allowed_dirs"),
 		bind(&c.AllowedEgressChannels, "allowed_egress_channels", decodeAllowedEgressChannels),

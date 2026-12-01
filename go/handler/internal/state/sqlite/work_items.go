@@ -83,7 +83,11 @@ func (store *Store) AssignTask(ctx context.Context, task contracts.TaskQueueMess
 	}
 	if itemID == "" {
 		itemID = randomID("item_", 16)
-		reply, err := json.Marshal(task.Envelope.ReplyChannel)
+		origin := task.Envelope.ReplyChannel
+		if decision.Reason == "github_alert_fallback" {
+			origin = contracts.ReplyChannel{Type: "telegram", Target: task.Envelope.ReplyChannel.Metadata["github_alert_chat_id"].(string)}
+		}
+		reply, err := json.Marshal(origin)
 		if err != nil {
 			return task, err
 		}

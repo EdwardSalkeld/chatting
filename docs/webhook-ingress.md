@@ -319,6 +319,13 @@ edits produce `needs_context`, without GitHub API calls. Explicit branch/workflo
 waits are not inferred; explicit run registrations deliver completed outcomes
 including cancellations.
 
+`github_webhook_unowned_failure_alert_chat_id` optionally names a Telegram chat
+for unowned default-branch push workflow failures. Explicit run and workflow
+owners take precedence. The handler routes failures and their subsequent
+recoveries to that chat's work item; routine successes and cancellations stay
+quiet. An empty value disables the fallback. Repository default-branch and run
+identity fields must be present; ambiguous events continue to be held.
+
 Delivery IDs and event/body hashes suppress repeated previews using the existing
 SQLite idempotency table. Changing a delivery header does not defeat body-hash
 deduplication. Missing-context events remain retryable. These records and watches

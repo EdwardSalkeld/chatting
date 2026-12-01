@@ -128,6 +128,10 @@ func (PersistentLaneRouter) Decide(task contracts.TaskQueueMessage) Decision {
 	envelope := task.Envelope
 	reply := envelope.ReplyChannel
 	if envelope.Source == "webhook" {
+		if chat, ok := reply.Metadata["github_alert_chat_id"].(string); ok && chat != "" {
+			key, _ := json.Marshal(map[string]any{"chat": chat, "topic": nil})
+			return Decision{Kind: "telegram", Key: string(key), Reason: "github_alert_fallback"}
+		}
 		for _, kind := range []string{"run", "workflow"} {
 			if value, ok := reply.Metadata["github_"+kind].(string); ok {
 				normalize := NormalizeRun
