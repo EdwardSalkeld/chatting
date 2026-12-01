@@ -3,7 +3,10 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
+	"syscall"
 	"testing"
 	"time"
 
@@ -187,6 +190,63 @@ func TestRunEnsuresQueueAndRecordsLoopMetrics(t *testing.T) {
 type publishCall struct {
 	queue   string
 	payload map[string]any
+}
+
+type startupBroker struct {
+	fakeBroker
+	errors []error
+	calls  int
+}
+
+func (b *startupBroker) EnsureQueue(ctx context.Context, name string) error {
+	b.calls++
+	if len(b.errors) > 0 {
+		err := b.errors[0]
+		b.errors = b.errors[1:]
+		return err
+	}
+	return nil
+}
+
+func TestStartupBrokerReadiness(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		failures  []error
+		wantCalls int
+		wantErr   error
+	}{
+		{"eventually ready", []error{fmt.Errorf("dial: %w", syscall.ECONNREFUSED), syscall.ECONNREFUSED}, 3, nil},
+		{"permanent error", []error{syscall.EACCES}, 1, syscall.EACCES},
+		{"bounded", []error{syscall.ECONNREFUSED, syscall.ECONNREFUSED, syscall.ECONNREFUSED, syscall.ECONNREFUSED, syscall.ECONNREFUSED, syscall.ECONNREFUSED, syscall.ECONNREFUSED, syscall.ECONNREFUSED, syscall.ECONNREFUSED, syscall.ECONNREFUSED}, 10, syscall.ECONNREFUSED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &startupBroker{errors: tc.failures}
+			cfg := handlerconfig.Defaults()
+			cfg.MaxLoops = 1
+			r, err := NewRunner(cfg, b, nil, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.sleep = func(context.Context, time.Duration) error { return nil }
+			err = r.Run(context.Background())
+			if !errors.Is(err, tc.wantErr) || b.calls != tc.wantCalls {
+				t.Fatalf("err=%v calls=%d", err, b.calls)
+			}
+		})
+	}
+}
+
+func TestStartupRetryStopsOnCancellation(t *testing.T) {
+	b := &startupBroker{errors: []error{syscall.ECONNREFUSED}}
+	r, err := NewRunner(handlerconfig.Defaults(), b, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.sleep = func(context.Context, time.Duration) error { cancel(); return context.Canceled }
+	if err = r.Run(ctx); err != nil || b.calls != 1 {
+		t.Fatalf("err=%v calls=%d", err, b.calls)
+	}
 }
 
 type fakeBroker struct {

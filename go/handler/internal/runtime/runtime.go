@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"syscall"
 	"time"
 
 	handlerconfig "github.com/EdwardSalkeld/chatting/go/handler/internal/config"
@@ -80,8 +81,27 @@ func (runner *Runner) Run(ctx context.Context) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if err := runner.broker.EnsureQueue(ctx, TaskQueueName); err != nil {
-		return err
+	// systemd's Type=simple only guarantees that the broker process started;
+	// it can take a moment longer to listen. Retry only connection refusal,
+	// with a bound so genuine startup failures are still surfaced.
+	for attempt := 0; ; attempt++ {
+		err := runner.broker.EnsureQueue(ctx, TaskQueueName)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) || attempt >= 9 {
+			return err
+		}
+		log.Printf("broker not ready during startup; retrying: %v", err)
+		if err := runner.sleep(ctx, time.Second); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
 	}
 
 	loopCount := 0
