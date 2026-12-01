@@ -293,7 +293,8 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 		SelfLogins:      config.GitHubWebhookSelfLogins,
 		TrustedSenders:  config.GitHubWebhookTrustedSenders,
 		DeliveryEnabled: config.GitHubWebhookDeliveryEnabled, AssignTask: store.AssignTask,
-		InstructionsRepository: config.InstructionsRepository, InstructionsStore: store,
+		UnownedFailureAlertChatID: config.GitHubWebhookUnownedFailureAlertChatID,
+		InstructionsRepository:    config.InstructionsRepository, InstructionsStore: store,
 	})
 	if err != nil {
 		return nil, err

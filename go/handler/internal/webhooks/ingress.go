@@ -41,7 +41,7 @@ func ReceiveGitHub(ctx context.Context, receiver AtomicReceiver, filter *Filter,
 				}
 			}
 		}
-		local := &Filter{Store: tx, Login: filter.Login, SelfLogins: filter.SelfLogins, TrustedSenders: filter.TrustedSenders, ReleaseRepositories: filter.ReleaseRepositories}
+		local := &Filter{Store: tx, Login: filter.Login, SelfLogins: filter.SelfLogins, TrustedSenders: filter.TrustedSenders, ReleaseRepositories: filter.ReleaseRepositories, UnownedFailureAlertChatID: filter.UnownedFailureAlertChatID}
 		var err error
 		d, err = local.Evaluate(ctx, body, event, delivery)
 		if err != nil {
@@ -52,6 +52,11 @@ func ReceiveGitHub(ctx context.Context, receiver AtomicReceiver, filter *Filter,
 			if err != nil {
 				buildErr = err
 				return err
+			}
+			if d.Reason == "unowned_workflow_failure_alert" || d.Reason == "unowned_workflow_recovered_alert" {
+				delete(task.Envelope.ReplyChannel.Metadata, "github_run")
+				task.Envelope.ReplyChannel.Metadata["github_alert_chat_id"] = filter.UnownedFailureAlertChatID
+				task.Envelope.PromptContext.SourceInstructions = append(task.Envelope.PromptContext.SourceInstructions, "This is an unowned default-branch workflow alert. Investigate the run and report the cause, impact and proposed remedy to the associated Alerts Telegram conversation. Do not make operational changes without an explicit request.")
 			}
 			var p filterPayload
 			_ = json.Unmarshal(body, &p)

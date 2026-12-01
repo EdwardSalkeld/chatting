@@ -29,16 +29,17 @@ type Decision struct {
 // Filter serializes decisions and state writes within the handler process.
 // There is deliberately no broker or dispatcher dependency.
 type Filter struct {
-	mu                     sync.Mutex
-	Store                  FilterStore
-	Login                  string
-	SelfLogins             []string
-	TrustedSenders         []string
-	ReleaseRepositories    []string
-	DeliveryEnabled        bool
-	AssignTask             func(context.Context, contracts.TaskQueueMessage) (contracts.TaskQueueMessage, error)
-	InstructionsRepository string
-	InstructionsStore      InstructionsStore
+	mu                        sync.Mutex
+	Store                     FilterStore
+	Login                     string
+	SelfLogins                []string
+	TrustedSenders            []string
+	ReleaseRepositories       []string
+	UnownedFailureAlertChatID string
+	DeliveryEnabled           bool
+	AssignTask                func(context.Context, contracts.TaskQueueMessage) (contracts.TaskQueueMessage, error)
+	InstructionsRepository    string
+	InstructionsStore         InstructionsStore
 }
 
 type user struct {
@@ -74,7 +75,8 @@ type filterPayload struct {
 	Sender     user   `json:"sender"`
 	Assignee   user   `json:"assignee"`
 	Repository struct {
-		FullName string `json:"full_name"`
+		FullName      string `json:"full_name"`
+		DefaultBranch string `json:"default_branch"`
 	} `json:"repository"`
 	Issue   *subject    `json:"issue"`
 	PR      *subject    `json:"pull_request"`
@@ -417,6 +419,51 @@ func (f *Filter) workflowDecision(ctx context.Context, p filterPayload) (Decisio
 			return decision("needs_context", "workflow_missing_head_context"), nil
 		}
 		if len(r.PullRequests) == 0 {
+			// Only an explicitly configured fallback may take unowned default-branch
+			// push failures. Track its own alert state so success does not announce
+			// a recovery for a failure that was never sent to Alerts.
+			if f.UnownedFailureAlertChatID != "" && r.Event == "push" && p.Repository.DefaultBranch != "" && r.HeadBranch == p.Repository.DefaultBranch && r.ID > 0 && r.WorkflowID > 0 && r.RunNumber > 0 && r.RunAttempt > 0 && r.HeadSHA != "" {
+				sharedKey := contracts.GitHubWorkflowHistoryKey(f.Login, p.Repository.FullName, r.WorkflowID, r.HeadSHA, r.Event, r.HeadBranch)
+				shared, err := f.Store.WebhookState(ctx, "workflow", sharedKey)
+				if err != nil {
+					return Decision{}, err
+				}
+				if shared != "" {
+					var latest workflow
+					if err := json.Unmarshal([]byte(shared), &latest); err != nil {
+						return Decision{}, err
+					}
+					if !newerWorkflow(r, &latest) {
+						return decision("drop", "superseded_workflow"), nil
+					}
+				}
+				key := "alerts/" + sharedKey
+				previous, err := f.Store.WebhookState(ctx, "workflow", key)
+				if err != nil {
+					return Decision{}, err
+				}
+				var old workflow
+				if previous != "" {
+					if err := json.Unmarshal([]byte(previous), &old); err != nil {
+						return Decision{}, err
+					}
+					if !newerWorkflow(r, &old) {
+						return decision("drop", "superseded_workflow"), nil
+					}
+				}
+				if workflowFailed(r.Conclusion) || (r.Conclusion == "success" && workflowFailed(old.Conclusion)) {
+					encoded, _ := json.Marshal(r)
+					if err := f.Store.PutWebhookState(ctx, "workflow", key, string(encoded)); err != nil {
+						return Decision{}, err
+					}
+					d := decision("keep", "unowned_workflow_failure_alert")
+					if r.Conclusion == "success" {
+						d.Reason = "unowned_workflow_recovered_alert"
+					}
+					d.WorkflowTarget = fmt.Sprintf("https://github.com/%s/actions/runs/%d", p.Repository.FullName, r.ID)
+					return d, nil
+				}
+			}
 			// Preserve PR ambiguity and failures; only discard an unowned
 			// success after all fields needed for late registration
 			// have been checked. ObserveGitHubRun stores it atomically.
