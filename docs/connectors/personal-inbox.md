@@ -333,6 +333,13 @@ ledger. Amounts must be decimal strings, dates ISO dates and currencies three
 uppercase letters. Missing facts remain blank and new entries require review.
 Existing baseline/backfill mail is not processed for the ledger.
 
+For a proposed entry, a separate model call checks that the same screened email
+explicitly supports the transaction and its status. A confirmed promotion is
+discarded. Ambiguous decisions or a supporting quotation absent from the
+screened subject and body fail extraction and appear in ledger health instead
+of creating an entry. This check can still make mistakes and is not proof of
+payment; the original evidence remains available for review.
+
 The handler durably freezes one event per message, with an identity derived
 from the account and message ID. It retries ambiguous network failures with
 the same event. A rejected event is held for reconciliation; a successful

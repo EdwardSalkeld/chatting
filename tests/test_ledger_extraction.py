@@ -73,7 +73,7 @@ def test_extraction_outputs_only_structured_facts(monkeypatch):
             "from": "shop",
             "subject": "Order",
             "date": "",
-            "body": "private body",
+            "body": "Your order is confirmed and paid. private body",
             "incomplete": False,
         },
     }
@@ -82,19 +82,71 @@ def test_extraction_outputs_only_structured_facts(monkeypatch):
         "jev_triage",
         lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
     )
+    responses = iter(
+        [
+            {
+                "relevant": True,
+                "order_reference": "ORD-1234",
+                "fields": {"merchant": "Shop", "amount": "12.50"},
+            },
+            {"decision": "supported", "quote": "Your order is confirmed and paid."},
+        ]
+    )
     monkeypatch.setattr(
-        personal_inbox,
-        "codex_structured",
-        lambda *a, **k: {
-            "relevant": True,
-            "order_reference": "ORD-1234",
-            "fields": {"merchant": "Shop", "amount": "12.50"},
-        },
+        personal_inbox, "codex_structured", lambda *a, **k: next(responses)
     )
     result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
     assert result["order_reference"] == "ORD-1234"
     assert result["fields"]["needs_review"] is True
     assert "private body" not in str(result)
+
+
+@pytest.mark.parametrize(
+    "decision,quote,raises",
+    [
+        ("not_a_transaction", None, False),
+        ("uncertain", None, True),
+        ("supported", "Your order has been paid", True),
+    ],
+)
+def test_promotional_offer_requires_real_evidence(monkeypatch, decision, quote, raises):
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "offer",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "shop",
+            "subject": "Our offers",
+            "date": "",
+            "body": "Try a pint for £3.60! Order yours today.",
+            "incomplete": False,
+        },
+    }
+    monkeypatch.setattr(
+        personal_inbox,
+        "jev_triage",
+        lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
+    )
+    replies = iter(
+        [
+            {
+                "relevant": True,
+                "order_reference": None,
+                "fields": {"merchant": "Shop", "amount": "3.60", "status": "paid"},
+            },
+            {"decision": decision, "quote": quote},
+        ]
+    )
+    monkeypatch.setattr(
+        personal_inbox, "codex_structured", lambda *a, **k: next(replies)
+    )
+    if raises:
+        with pytest.raises(ValueError):
+            personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    else:
+        result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+        assert result["relevant"] is False
+        assert result["fields"] == {}
 
 
 def test_extraction_never_passes_unscreened_tail(monkeypatch):
