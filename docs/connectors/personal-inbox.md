@@ -332,6 +332,8 @@ only structured facts; it does not send raw mail or full card numbers to the
 ledger. Amounts must be decimal strings, dates ISO dates and currencies three
 uppercase letters. Missing facts remain blank and new entries require review.
 Existing baseline/backfill mail is not processed for the ledger.
+Free or zero-price transactions are excluded from ledger delivery. Amounts that
+are unknown remain eligible when the email supports a relevant transaction.
 
 For a proposed entry, a separate model call checks that the same screened email
 explicitly supports the transaction and its status. A confirmed promotion is
