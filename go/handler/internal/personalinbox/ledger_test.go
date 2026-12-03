@@ -163,6 +163,37 @@ func TestLedgerRejectsUnsafeFacts(t *testing.T) {
 	}
 }
 
+func TestLedgerSkipsZeroAmountsButAllowsUnknown(t *testing.T) {
+	service, _, _, _ := fixture(t)
+	ctx := context.Background()
+	service.Config.LedgerURL = "https://ledger.example"
+	for _, tc := range []struct {
+		id, amount string
+		wantEffect bool
+	}{
+		{"zero", `"0.0000"`, false},
+		{"zero-padded", `"000.00"`, false},
+		{"positive", `"0.0001"`, true},
+		{"unknown", `""`, true},
+	} {
+		if err := service.Store.insertMessage(ctx, Message{ID: tc.id, LedgerEligible: true}); err != nil {
+			t.Fatal(err)
+		}
+		raw := []byte(`{"kind":"personal_inbox.ledger_result.v1","message_id":"` + tc.id + `","relevant":true,"fields":{"amount":` + tc.amount + `,"status":"ordered","kind":"commitment","needs_review":true}}`)
+		if invalid, err := service.ledgerResult(ctx, raw); invalid || err != nil {
+			t.Fatalf("%s: invalid=%v err=%v", tc.id, invalid, err)
+		}
+		effects, err := service.Store.effects(ctx, "id=?", tc.id+":ledger")
+		if err != nil || (len(effects) != 0) != tc.wantEffect {
+			t.Fatalf("%s: effects=%v err=%v", tc.id, effects, err)
+		}
+		messages, err := service.Store.messages(ctx, "id=?", tc.id)
+		if err != nil || len(messages) != 1 || !messages[0].LedgerDone {
+			t.Fatalf("%s: message not completed", tc.id)
+		}
+	}
+}
+
 func TestLedgerMatchesOnlyKnownMerchantAndOrderReference(t *testing.T) {
 	service, _, _, _ := fixture(t)
 	ctx := context.Background()

@@ -130,6 +130,12 @@ func (service *Service) ledgerResult(ctx context.Context, raw []byte) (bool, err
 		if strictJSON(result.Fields, &fields) != nil || !fields.valid() {
 			return true, nil
 		}
+		// A free booking is not spend. Complete the extraction without creating
+		// an effect, even if the model classified it as relevant.
+		if fields.Amount != "" && strings.Trim(fields.Amount, "0.") == "" {
+			m.LedgerDone = true
+			return false, service.Store.saveMessage(ctx, m, nil)
+		}
 		fields.SourceURL = service.link(m, "")
 		id := sha256.Sum256([]byte(service.Config.Account + "\x00" + m.ID))
 		payload := map[string]any{"event_id": fmt.Sprintf("mail:%x", id), "fields": fields}
