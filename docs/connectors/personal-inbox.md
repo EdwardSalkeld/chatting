@@ -327,12 +327,14 @@ Newly discovered mail is screened for authentication and instructions aimed at
 the automation before a constrained extraction call. Both screen and extractor
 see the same first 8,000 characters of cleaned body text; details beyond that
 are not extracted. The extractor considers
-all inbox categories, including renewal notices and failed payments, and sends
+all inbox categories, including issued invoices and failed payments, and sends
 only structured facts; it does not send raw mail or full card numbers to the
 ledger. Amounts must be decimal strings, dates ISO dates and currencies three
 uppercase letters. Missing facts remain blank and new entries require review.
 Existing baseline/backfill mail is not processed for the ledger.
 
+Advance renewal notices, including those with a price and payment card, are
+not ledger entries. An issued invoice or bill may still be recorded as expected.
 For a proposed entry, a separate model call checks that the same screened email
 explicitly supports the transaction and its status. A confirmed promotion is
 discarded. Ambiguous decisions or a supporting quotation absent from the
