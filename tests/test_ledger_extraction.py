@@ -13,8 +13,6 @@ def test_money_and_card_are_safe():
         "amount": "12.50",
         "currency": "GBP",
         "card": "Visa 1234",
-        "status": "unknown",
-        "kind": "payment",
         "needs_review": True,
     }
 
@@ -132,7 +130,7 @@ def test_promotional_offer_requires_real_evidence(monkeypatch, decision, quote, 
             {
                 "relevant": True,
                 "order_reference": None,
-                "fields": {"merchant": "Shop", "amount": "3.60", "status": "paid"},
+                "fields": {"merchant": "Shop", "amount": "3.60"},
             },
             {"decision": decision, "quote": quote},
         ]

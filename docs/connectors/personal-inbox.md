@@ -336,7 +336,7 @@ Free or zero-price transactions are excluded from ledger delivery. Amounts that
 are unknown remain eligible when the email supports a relevant transaction.
 
 For a proposed entry, a separate model call checks that the same screened email
-explicitly supports the transaction and its status. A confirmed promotion is
+explicitly supports the transaction. A confirmed promotion is
 discarded. Ambiguous decisions or a supporting quotation absent from the
 screened subject and body fail extraction and appear in ledger health instead
 of creating an entry. This check can still make mistakes and is not proof of
@@ -347,10 +347,8 @@ from the account and message ID. It retries ambiguous network failures with
 the same event. A rejected event is held for reconciliation; a successful
 receipt and its Telegram notification are stored together. Telegram failures
 remain visible as uncertain effects rather than being silently discarded.
-An explicit order or invoice reference and exact merchant name may link later
-payment updates; ambiguous collisions disable that match, and refunds and
-upcoming commitments are recorded separately. Manual ledger corrections
-remain locked by the ledger.
+Newly extracted messages are recorded separately and can be merged in the
+ledger. Manual ledger corrections remain locked by the ledger.
 The `ledger_publish` cycle step exposes extraction problems in the existing
 personal inbox health view.
 

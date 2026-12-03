@@ -58,12 +58,12 @@ func (f ledgerFields) valid() bool {
 		}
 	}
 	switch f.Status {
-	case "unknown", "expected", "ordered", "paid", "cancelled", "refunded", "failed":
+	case "", "unknown", "expected", "ordered", "paid", "cancelled", "refunded", "failed":
 	default:
 		return false
 	}
 	switch f.Kind {
-	case "payment", "refund", "commitment":
+	case "", "payment", "refund", "commitment":
 	default:
 		return false
 	}
@@ -161,6 +161,11 @@ func (service *Service) ledgerResult(ctx context.Context, raw []byte) (bool, err
 				}
 			}
 		}
+		// Legacy worker results may still contain these fields during rollout.
+		// They are no longer part of the ledger contract.
+		fields.Status = ""
+		fields.Kind = ""
+		payload["fields"] = fields
 		body, err := json.Marshal(payload)
 		if err != nil {
 			return false, err
@@ -213,9 +218,6 @@ func (store *Store) saveLedgerReceipt(ctx context.Context, effect Effect, target
 	}
 	if fields.Card != "" {
 		body += "\nCard: " + fields.Card
-	}
-	if fields.Status != "" {
-		body += "\nStatus: " + fields.Status
 	}
 	if fields.SourceURL != "" {
 		body += "\n" + fields.SourceURL
