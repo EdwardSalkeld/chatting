@@ -147,6 +147,55 @@ def test_promotional_offer_requires_real_evidence(monkeypatch, decision, quote, 
         assert result["fields"] == {}
 
 
+@pytest.mark.parametrize("invoice", [False, True])
+def test_renewal_notice_is_not_an_issued_invoice(monkeypatch, invoice):
+    body = (
+        "Invoice issued: domain renewal. Please pay $20.18 by December 9."
+        if invoice
+        else "Your domain will automatically renew on December 9 for $20.18 using Visa 2756."
+    )
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "renewal",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "registrar",
+            "subject": "Domain renewal",
+            "date": "",
+            "body": body,
+            "incomplete": False,
+        },
+    }
+    monkeypatch.setattr(
+        personal_inbox,
+        "jev_triage",
+        lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
+    )
+    prompts = []
+
+    def model(prompt, _mail, schema, **_kwargs):
+        prompts.append(prompt)
+        if schema is personal_inbox.LEDGER_SCHEMA:
+            return {
+                "relevant": True,
+                "order_reference": None,
+                "fields": {
+                    "merchant": "Registrar",
+                    "amount": "20.18",
+                },
+            }
+        return {
+            "decision": "supported" if invoice else "not_a_transaction",
+            "quote": body if invoice else None,
+        }
+
+    monkeypatch.setattr(personal_inbox, "codex_structured", model)
+    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    assert result["relevant"] is invoice
+    assert "renewal" in prompts[0] and "renewal" in prompts[1]
+    assert "invoice" in prompts[0] and "invoice" in prompts[1]
+
+
 def test_extraction_never_passes_unscreened_tail(monkeypatch):
     task = {
         "kind": "personal_inbox.ledger_extract.v1",
