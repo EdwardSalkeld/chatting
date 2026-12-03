@@ -16,11 +16,7 @@ _ALLOWED = {
     "date",
     "category",
     "card",
-    "status",
-    "kind",
 }
-_STATUS = {"unknown", "expected", "ordered", "paid", "cancelled", "refunded", "failed"}
-_KIND = {"payment", "refund", "commitment"}
 
 
 def normalize_facts(value: object) -> dict[str, Any]:
@@ -69,9 +65,5 @@ def normalize_facts(value: object) -> dict[str, Any]:
             raise ValueError("invalid spend date")
         date.fromisoformat(day)
         result["date"] = day
-    status = value.get("status") or "unknown"
-    kind = value.get("kind") or "payment"
-    if status not in _STATUS or kind not in _KIND:
-        raise ValueError("invalid spend status")
-    result.update(status=status, kind=kind, needs_review=True)
+    result["needs_review"] = True
     return result

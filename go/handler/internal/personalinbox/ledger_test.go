@@ -56,6 +56,13 @@ func TestLedgerReceiptProducesSeparateTelegramDelivery(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&body) != nil || body["event_id"] == nil {
 				t.Error("missing event")
 			}
+			fields := body["fields"].(map[string]any)
+			if _, ok := fields["status"]; ok {
+				t.Error("sent removed status")
+			}
+			if _, ok := fields["kind"]; ok {
+				t.Error("sent removed kind")
+			}
 			fmt.Fprint(w, `{"entry":{"id":42},"replayed":false}`)
 		case "/bottg-secret/sendMessage":
 			telegramCalls++
@@ -75,7 +82,7 @@ func TestLedgerReceiptProducesSeparateTelegramDelivery(t *testing.T) {
 	if err := service.Store.insertMessage(ctx, Message{ID: "one", LedgerEligible: true}); err != nil {
 		t.Fatal(err)
 	}
-	raw := []byte(`{"kind":"personal_inbox.ledger_result.v1","message_id":"one","relevant":true,"fields":{"merchant":"Shop","amount":"12.50","status":"paid","kind":"payment","needs_review":true}}`)
+	raw := []byte(`{"kind":"personal_inbox.ledger_result.v1","message_id":"one","relevant":true,"fields":{"merchant":"Shop","amount":"12.50","needs_review":true}}`)
 	if invalid, err := service.ledgerResult(ctx, raw); invalid || err != nil {
 		t.Fatalf("invalid=%v err=%v", invalid, err)
 	}
@@ -159,6 +166,37 @@ func TestLedgerRejectsUnsafeFacts(t *testing.T) {
 		raw := []byte(`{"kind":"personal_inbox.ledger_result.v1","message_id":"message1","relevant":true,"fields":` + fields + `}`)
 		if invalid, err := service.ledgerResult(ctx, raw); !invalid || err != nil {
 			t.Fatalf("accepted unsafe facts: %s", fields)
+		}
+	}
+}
+
+func TestLedgerSkipsZeroAmountsButAllowsUnknown(t *testing.T) {
+	service, _, _, _ := fixture(t)
+	ctx := context.Background()
+	service.Config.LedgerURL = "https://ledger.example"
+	for _, tc := range []struct {
+		id, amount string
+		wantEffect bool
+	}{
+		{"zero", `"0.0000"`, false},
+		{"zero-padded", `"000.00"`, false},
+		{"positive", `"0.0001"`, true},
+		{"unknown", `""`, true},
+	} {
+		if err := service.Store.insertMessage(ctx, Message{ID: tc.id, LedgerEligible: true}); err != nil {
+			t.Fatal(err)
+		}
+		raw := []byte(`{"kind":"personal_inbox.ledger_result.v1","message_id":"` + tc.id + `","relevant":true,"fields":{"amount":` + tc.amount + `,"status":"ordered","kind":"commitment","needs_review":true}}`)
+		if invalid, err := service.ledgerResult(ctx, raw); invalid || err != nil {
+			t.Fatalf("%s: invalid=%v err=%v", tc.id, invalid, err)
+		}
+		effects, err := service.Store.effects(ctx, "id=?", tc.id+":ledger")
+		if err != nil || (len(effects) != 0) != tc.wantEffect {
+			t.Fatalf("%s: effects=%v err=%v", tc.id, effects, err)
+		}
+		messages, err := service.Store.messages(ctx, "id=?", tc.id)
+		if err != nil || len(messages) != 1 || !messages[0].LedgerDone {
+			t.Fatalf("%s: message not completed", tc.id)
 		}
 	}
 }

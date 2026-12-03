@@ -58,12 +58,12 @@ func (f ledgerFields) valid() bool {
 		}
 	}
 	switch f.Status {
-	case "unknown", "expected", "ordered", "paid", "cancelled", "refunded", "failed":
+	case "", "unknown", "expected", "ordered", "paid", "cancelled", "refunded", "failed":
 	default:
 		return false
 	}
 	switch f.Kind {
-	case "payment", "refund", "commitment":
+	case "", "payment", "refund", "commitment":
 	default:
 		return false
 	}
@@ -130,6 +130,12 @@ func (service *Service) ledgerResult(ctx context.Context, raw []byte) (bool, err
 		if strictJSON(result.Fields, &fields) != nil || !fields.valid() {
 			return true, nil
 		}
+		// A free booking is not spend. Complete the extraction without creating
+		// an effect, even if the model classified it as relevant.
+		if fields.Amount != "" && strings.Trim(fields.Amount, "0.") == "" {
+			m.LedgerDone = true
+			return false, service.Store.saveMessage(ctx, m, nil)
+		}
 		fields.SourceURL = service.link(m, "")
 		id := sha256.Sum256([]byte(service.Config.Account + "\x00" + m.ID))
 		payload := map[string]any{"event_id": fmt.Sprintf("mail:%x", id), "fields": fields}
@@ -155,6 +161,11 @@ func (service *Service) ledgerResult(ctx context.Context, raw []byte) (bool, err
 				}
 			}
 		}
+		// Legacy worker results may still contain these fields during rollout.
+		// They are no longer part of the ledger contract.
+		fields.Status = ""
+		fields.Kind = ""
+		payload["fields"] = fields
 		body, err := json.Marshal(payload)
 		if err != nil {
 			return false, err
@@ -207,9 +218,6 @@ func (store *Store) saveLedgerReceipt(ctx context.Context, effect Effect, target
 	}
 	if fields.Card != "" {
 		body += "\nCard: " + fields.Card
-	}
-	if fields.Status != "" {
-		body += "\nStatus: " + fields.Status
 	}
 	if fields.SourceURL != "" {
 		body += "\n" + fields.SourceURL
