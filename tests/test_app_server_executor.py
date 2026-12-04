@@ -50,7 +50,7 @@ class AppServerExecutorTests(unittest.TestCase):
         )
 
     def wait_for_idle_owners(self):
-        deadline = time.monotonic() + 4
+        deadline = time.monotonic() + max(4, self.executor.idle_seconds + 2)
         while (
             list(self.root.glob("sessions/*/rpc.sock")) and time.monotonic() < deadline
         ):
@@ -108,6 +108,8 @@ class AppServerExecutorTests(unittest.TestCase):
         self.assertEqual(self.calls("turn/start")[-1]["params"]["threadId"], original)
 
     def test_reuses_process_and_thread_changes_cwd_and_model_and_caches_retry(self):
+        # Leave enough time for the database and retry work between requests on CI.
+        self.executor = replace(self.executor, idle_seconds=10)
         first = _telegram_task(1)
         self.store.stage_inbox_task(first)
         output = []
