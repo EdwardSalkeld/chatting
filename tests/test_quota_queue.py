@@ -39,6 +39,25 @@ class QuotaQueueTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.store = SQLiteStateStore(str(Path(self.tmp.name) / "worker.db"))
 
+    def test_review_discard_unblocks_following_task_and_is_not_repeatable(self):
+        first, second = _telegram_task(81), _telegram_task(82)
+        self.store.stage_inbox_task(first)
+        self.store.stage_inbox_task(second)
+        self.store.claim_next_inbox_task()
+        self.store.park_codex_quota_task(first.task_id)
+        self.assertFalse(self.store.discard_interrupted_quota_task(first.task_id))
+        self.store.release_codex_quota_task(first.task_id, safe_to_retry=False)
+        self.store.record_codex_quota(
+            {"ordinary_usage_allowed": True, "windows": []}, 9999999999
+        )
+        self.assertEqual(self.store.quota_review_items()[0]["task_id"], first.task_id)
+        self.assertTrue(self.store.discard_interrupted_quota_task(first.task_id))
+        self.assertFalse(self.store.discard_interrupted_quota_task(first.task_id))
+        self.assertFalse(self.store.resume_interrupted_quota_task(first.task_id))
+        self.assertEqual(
+            self.store.claim_next_inbox_task().task_message.task_id, second.task_id
+        )
+
     def test_block_stages_work_then_releases_in_order_after_fresh_read(self):
         self.store.record_codex_quota(
             {"ordinary_usage_allowed": False, "windows": []}, 10

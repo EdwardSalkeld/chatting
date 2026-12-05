@@ -29,6 +29,19 @@ def build_handler(
             if self.path == "/internal/secret-file":
                 self._secret_file()
                 return
+            quota_match = re.fullmatch(
+                r"/api/quota-interrupted/([^/]+)/(resume|discard)", self.path
+            )
+            if quota_match:
+                task_id = unquote(quota_match.group(1))
+                if monitor.resolve_quota_task(task_id, quota_match.group(2)):
+                    self._json({"status": "ok"})
+                else:
+                    self._json(
+                        {"error": "Task is no longer interrupted or is still running"},
+                        status=409,
+                    )
+                return
             match = re.fullmatch(r"/api/dead-letters/([1-9][0-9]*)/dismiss", self.path)
             if not match:
                 self._json({"error": "not found"}, status=404)
@@ -78,6 +91,9 @@ def build_handler(
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             path = parsed.path
+            if path == "/api/quota-interrupted":
+                self._json({"tasks": monitor.quota_review_items()})
+                return
             if path == "/metrics":
                 self._send(
                     200,

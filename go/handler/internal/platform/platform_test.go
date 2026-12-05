@@ -135,6 +135,40 @@ func TestGatewayDismissDeadLetter(t *testing.T) {
 		t.Fatalf("got %d", response.StatusCode)
 	}
 }
+
+func TestGatewayQuotaReview(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/quota-interrupted" && r.URL.Path != "/api/quota-interrupted/task:telegram:123/resume" && r.URL.Path != "/api/quota-interrupted/task:telegram:123/discard" {
+			t.Errorf("unexpected upstream path %s", r.URL.Path)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+	server := platformServer(t, upstream.URL)
+	for _, tc := range []struct {
+		method, path, origin string
+		status               int
+	}{
+		{"GET", "/api/worker/quota-interrupted", "", 204},
+		{"POST", "/api/worker/quota-interrupted/task%3Atelegram%3A123/resume", server.URL, 204},
+		{"POST", "/api/worker/quota-interrupted/task%3Atelegram%3A123/discard", server.URL, 204},
+		{"POST", "/api/worker/quota-interrupted/task%3Atelegram%3A123/discard", "https://attacker.example", 403},
+		{"GET", "/api/worker/quota-interrupted/task%3Atelegram%3A123/discard", "", 405},
+	} {
+		r, _ := http.NewRequest(tc.method, server.URL+tc.path, nil)
+		if tc.origin != "" {
+			r.Header.Set("Origin", tc.origin)
+		}
+		response, err := server.Client().Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != tc.status {
+			t.Errorf("%s %s: got %d want %d", tc.method, tc.path, response.StatusCode, tc.status)
+		}
+	}
+}
 func TestGatewayRewritesEncodedIDsQueriesAndStripsBrowserCredentials(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/tasks/task:one/events" || r.URL.Query().Get("after") != "42" {
