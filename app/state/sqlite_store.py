@@ -303,6 +303,30 @@ class SQLiteStateStore:
                 )
             ]
 
+    def quota_review_items(self) -> list[dict]:
+        with closing(self._connect()) as connection:
+            return [
+                dict(row)
+                for row in connection.execute(
+                    "SELECT task_id, work_item_id, staged_at, lease_owner FROM worker_inbox WHERE state='quota_interrupted' ORDER BY staged_at, task_id"
+                )
+            ]
+
+    def discard_interrupted_quota_task(self, task_id: str) -> bool:
+        now = format_utc(datetime.now(timezone.utc))
+        with self._transaction() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            updated = connection.execute(
+                "UPDATE worker_inbox SET state='completed', updated_at=? WHERE task_id=? AND state='quota_interrupted' AND lease_owner IS NULL",
+                (now, task_id),
+            )
+            if updated.rowcount:
+                connection.execute(
+                    "UPDATE worker_inbox SET state='pending', parent_task_id=NULL, updated_at=? WHERE parent_task_id=? AND state='attached'",
+                    (now, task_id),
+                )
+            return bool(updated.rowcount)
+
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         """Commit on success, roll back on error, and always close."""

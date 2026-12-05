@@ -315,6 +315,14 @@ class WorkerActivityMonitor:
     def dismiss_dead_letter(self, dead_letter_id: int) -> bool:
         return self._store.dismiss_dead_letter(dead_letter_id)
 
+    def quota_review_items(self) -> list[dict]:
+        return self._store.quota_review_items()
+
+    def resolve_quota_task(self, task_id: str, action: str) -> bool:
+        if action == "resume":
+            return self._store.resume_interrupted_quota_task(task_id)
+        return self._store.discard_interrupted_quota_task(task_id)
+
     def live_events(self, *, task_id: str, after_id: int) -> dict[str, object]:
         events = self._store.list_worker_activity_since(
             task_id=task_id, after_id=after_id
