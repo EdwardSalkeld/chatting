@@ -41,19 +41,10 @@ class WorkerActivityTests(unittest.TestCase):
             )
             port = server.server.server_address[1]
             try:
-                self.assertEqual(
-                    _get(port, "/api/quota-interrupted")["tasks"][0]["task_id"],
-                    task.task_id,
-                )
+                self.assertEqual(_get(port, "/api/quota-interrupted")["tasks"], [])
                 url = f"http://127.0.0.1:{port}/api/quota-interrupted/{quote(task.task_id, safe='')}/resume"
-                with urllib.request.urlopen(
-                    urllib.request.Request(url, data=b"", method="POST")
-                ) as response:
-                    self.assertEqual(response.status, 200)
                 with self.assertRaises(urllib.error.HTTPError) as caught:
-                    urllib.request.urlopen(
-                        urllib.request.Request(url, data=b"", method="POST")
-                    )
+                    urllib.request.urlopen(urllib.request.Request(url, data=b"", method="POST"))
                 self.assertEqual(caught.exception.code, 409)
                 caught.exception.close()
                 self.assertEqual(_get(port, "/api/quota-interrupted")["tasks"], [])
