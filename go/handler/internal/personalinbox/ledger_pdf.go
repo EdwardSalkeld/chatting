@@ -75,7 +75,7 @@ func (service *Service) ledgerPDFs(ctx context.Context, message Message) ([]stri
 	}
 	// Files are reproducible from JMAP while the message remains available.
 	// Keep them long enough for queued work and retries, then remove stale files.
-	if files, err := os.ReadDir(root); err == nil {
+	if files, err := os.ReadDir(root); service.AttachmentRoot != "" && err == nil {
 		for _, file := range files {
 			if !strings.HasSuffix(file.Name(), ".pdf") && !strings.HasPrefix(file.Name(), ".pdf-") {
 				continue
