@@ -421,3 +421,51 @@ def test_uncertain_visual_verification_requests_review(monkeypatch):
         task, jev_key="test", summary_model="", images=["invoice.png"]
     )
     assert result["relevant"] is False and result["attachment_review"] is True
+
+
+def test_large_page_count_requests_review_without_rendering(monkeypatch, tmp_path):
+    pdf = tmp_path / ("b" * 64 + ".pdf")
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    monkeypatch.setenv("CHATTING_PERSONAL_PDF_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        personal_inbox,
+        "jev_triage",
+        lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
+    )
+    monkeypatch.setattr(
+        personal_inbox,
+        "codex_structured",
+        lambda *a, **k: {
+            "relevant": False,
+            "order_reference": None,
+            "order_update": False,
+            "attachment_review": False,
+            "attachment_quote": None,
+            "fields": {},
+        },
+    )
+
+    def pdfinfo(args, **kwargs):
+        assert args[0] == "pdfinfo", "oversized document must not be rendered"
+        return SimpleNamespace(stdout="Pages: 7\n")
+
+    monkeypatch.setattr(personal_inbox.subprocess, "run", pdfinfo)
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "folio",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "hotel",
+            "subject": "Invoice",
+            "date": "",
+            "body": "Your invoice is attached.",
+            "incomplete": True,
+        },
+        "pdf_paths": [str(pdf)],
+    }
+    assert (
+        personal_inbox.extract_ledger(task, jev_key="test", summary_model="")[
+            "attachment_review"
+        ]
+        is True
+    )
