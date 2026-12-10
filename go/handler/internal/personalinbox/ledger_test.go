@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -207,12 +208,12 @@ func TestLedgerMatchesOnlyKnownMerchantAndOrderReference(t *testing.T) {
 	service.Config.LedgerURL = "https://ledger.example"
 	service.Config.LedgerTarget = "ledger-log"
 	for _, id := range []string{"one", "two", "other", "refund", "renewal"} {
-		if err := service.Store.insertMessage(ctx, Message{ID: id, LedgerEligible: true}); err != nil {
+		if err := service.Store.insertMessage(ctx, Message{ID: id, LedgerEligible: true, Mail: Mail{Subject: "Order ORDER-1234"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	result := func(id, merchant, kind string) {
-		raw, _ := json.Marshal(map[string]any{"kind": "personal_inbox.ledger_result.v1", "message_id": id, "relevant": true, "order_reference": "ORDER-1234", "fields": map[string]any{"merchant": merchant, "status": "paid", "kind": kind, "needs_review": true}})
+		raw, _ := json.Marshal(map[string]any{"kind": "personal_inbox.ledger_result.v1", "message_id": id, "relevant": true, "order_reference": "ORDER-1234", "fields": map[string]any{"merchant": merchant, "amount": "4.95", "currency": "GBP", "status": "paid", "kind": kind, "needs_review": true}})
 		if invalid, err := service.ledgerResult(ctx, raw); invalid || err != nil {
 			t.Fatalf("invalid=%v err=%v", invalid, err)
 		}
@@ -240,6 +241,9 @@ func TestLedgerMatchesOnlyKnownMerchantAndOrderReference(t *testing.T) {
 		if err != nil || len(effects) != 1 {
 			t.Fatal(err)
 		}
+		if err := service.Store.prepareLedger(ctx, &effects[0]); err != nil {
+			t.Fatal(err)
+		}
 		var body map[string]any
 		if err := json.Unmarshal([]byte(effects[0].Body), &body); err != nil {
 			t.Fatal(err)
@@ -248,6 +252,99 @@ func TestLedgerMatchesOnlyKnownMerchantAndOrderReference(t *testing.T) {
 		if found != tc.want {
 			t.Fatalf("%s entry association=%v", tc.id, found)
 		}
+	}
+}
+
+func TestAttachmentInvoiceProducesOneReviewPrompt(t *testing.T) {
+	service, _, _, _ := fixture(t)
+	ctx := context.Background()
+	service.Config.LedgerTarget = "ledger-log"
+	if err := service.Store.insertMessage(ctx, Message{ID: "folio", LedgerEligible: true, Mail: Mail{Incomplete: true}}); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"kind":"personal_inbox.ledger_result.v1","message_id":"folio","relevant":false,"order_reference":"","attachment_review":true,"fields":{}}`)
+	if invalid, err := service.ledgerResult(ctx, raw); invalid || err != nil {
+		t.Fatalf("invalid=%v err=%v", invalid, err)
+	}
+	if invalid, err := service.ledgerResult(ctx, raw); invalid || err != nil {
+		t.Fatalf("replay invalid=%v err=%v", invalid, err)
+	}
+	effects, err := service.Store.effects(ctx, "id=?", "folio:ledger-attachment-review")
+	if err != nil || len(effects) != 1 || effects[0].Target != "ledger-log" || effects[0].Kind != "telegram" {
+		t.Fatalf("effects=%+v err=%v", effects, err)
+	}
+}
+
+func TestSimilarOrdersProduceReviewSuggestion(t *testing.T) {
+	service, _, _, _ := fixture(t)
+	ctx := context.Background()
+	first := Effect{ID: "first:ledger", MessageID: "first", Kind: "ledger", Status: "done", Receipt: "12", Body: `{"fields":{"merchant":"Leeds Veg Box","date":"2026-12-10","amount":"30.20","currency":"GBP","source_url":"https://mail.example/first"}}`}
+	second := Effect{ID: "second:ledger", MessageID: "second", Kind: "ledger", Status: "done", Receipt: "13", Body: `{"fields":{"merchant":"Leeds Veg Box","date":"2026-12-07","amount":"30.85","currency":"GBP","source_url":"https://mail.example/second"}}`}
+	if err := service.Store.saveLedgerReceipt(ctx, first, "ledger-log"); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Store.saveLedgerReceipt(ctx, second, "ledger-log"); err != nil {
+		t.Fatal(err)
+	}
+	effects, err := service.Store.effects(ctx, "id=?", "second:ledger-telegram")
+	if err != nil || len(effects) != 1 || !strings.Contains(effects[0].Body, "Possible duplicate") || !strings.Contains(effects[0].Body, "https://mail.example/first") {
+		t.Fatalf("missing review suggestion: %+v %v", effects, err)
+	}
+}
+
+func TestOrderMatchIsFrozenBeforeRetry(t *testing.T) {
+	service, _, _, _ := fixture(t)
+	ctx := context.Background()
+	service.Config.LedgerURL = "https://ledger.example"
+	for _, id := range []string{"first", "second", "changed"} {
+		if err := service.Store.insertMessage(ctx, Message{ID: id, LedgerEligible: true, Mail: Mail{Subject: "Order 11184745"}}); err != nil {
+			t.Fatal(err)
+		}
+		amount := "4.95"
+		if id == "changed" {
+			amount = "5.95"
+		}
+		raw, _ := json.Marshal(map[string]any{"kind": "personal_inbox.ledger_result.v1", "message_id": id, "relevant": true, "order_reference": "11184745", "fields": map[string]any{"merchant": "LNER", "amount": amount, "currency": "GBP", "needs_review": true}})
+		if invalid, err := service.ledgerResult(ctx, raw); invalid || err != nil {
+			t.Fatalf("invalid=%v err=%v", invalid, err)
+		}
+	}
+	first, _ := service.Store.effects(ctx, "id=?", "first:ledger")
+	first[0].Status, first[0].Receipt = "done", "42"
+	if err := service.Store.saveLedgerReceipt(ctx, first[0], "ledger-log"); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := service.Store.effects(ctx, "id=?", "second:ledger")
+	if err := service.Store.prepareLedger(ctx, &second[0]); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal([]byte(second[0].Body), &body); err != nil || body["entry_id"] != float64(42) {
+		t.Fatalf("not matched: %s %v", second[0].Body, err)
+	}
+	frozen := second[0].Body
+	if err := service.Store.prepareLedger(ctx, &second[0]); err != nil || second[0].Body != frozen {
+		t.Fatal("retry changed frozen event")
+	}
+	changed, _ := service.Store.effects(ctx, "id=?", "changed:ledger")
+	if err := service.Store.prepareLedger(ctx, &changed[0]); err != nil {
+		t.Fatal(err)
+	}
+	body = nil
+	if err := json.Unmarshal([]byte(changed[0].Body), &body); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := body["entry_id"]; ok {
+		t.Fatal("matched a different amount")
+	}
+}
+
+func TestOrderReferenceMustBeAnExactToken(t *testing.T) {
+	if !referenceAppears("11184745", "Completed order #11184745.") {
+		t.Fatal("valid reference missing")
+	}
+	if referenceAppears("11184745", "Order 111847456") {
+		t.Fatal("matched a substring of another reference")
 	}
 }
 

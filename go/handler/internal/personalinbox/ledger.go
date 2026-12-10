@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -101,11 +102,12 @@ func (service *Service) publishLedger(ctx context.Context) error {
 
 func (service *Service) ledgerResult(ctx context.Context, raw []byte) (bool, error) {
 	var result struct {
-		Kind           string          `json:"kind"`
-		MessageID      string          `json:"message_id"`
-		Relevant       *bool           `json:"relevant"`
-		OrderReference string          `json:"order_reference"`
-		Fields         json.RawMessage `json:"fields"`
+		Kind             string          `json:"kind"`
+		MessageID        string          `json:"message_id"`
+		Relevant         *bool           `json:"relevant"`
+		OrderReference   string          `json:"order_reference"`
+		AttachmentReview bool            `json:"attachment_review"`
+		Fields           json.RawMessage `json:"fields"`
 	}
 	if strictJSON(raw, &result) != nil {
 		return true, nil
@@ -140,26 +142,9 @@ func (service *Service) ledgerResult(ctx context.Context, raw []byte) (bool, err
 		id := sha256.Sum256([]byte(service.Config.Account + "\x00" + m.ID))
 		payload := map[string]any{"event_id": fmt.Sprintf("mail:%x", id), "fields": fields}
 		refKey := ""
-		if fields.Merchant != "" && fields.Kind == "payment" && fields.Status != "expected" && ledgerReference.MatchString(result.OrderReference) && ledgerDigits.MatchString(result.OrderReference) {
+		if fields.Merchant != "" && (fields.Kind == "" || fields.Kind == "payment") && fields.Status != "expected" && ledgerReference.MatchString(result.OrderReference) && ledgerDigits.MatchString(result.OrderReference) && referenceAppears(result.OrderReference, m.Mail.Subject+"\n"+m.Mail.Body) {
 			ref := sha256.Sum256([]byte(service.Config.Account + "\x00" + strings.ToLower(strings.TrimSpace(fields.Merchant)) + "\x00" + strings.ToLower(result.OrderReference)))
 			refKey = fmt.Sprintf("%x", ref)
-			var entryID int64
-			err := service.Store.db.QueryRowContext(ctx, "SELECT entry_id FROM inbox_ledger_refs WHERE id=?", refKey).Scan(&entryID)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return false, err
-			}
-			if err == nil && entryID > 0 {
-				payload["entry_id"] = entryID
-				// A shipment with no explicit status must not downgrade a paid
-				// entry, nor turn a commitment into a payment by default.
-				if fields.Status == "unknown" {
-					fields.Status = ""
-					if fields.Kind == "payment" {
-						fields.Kind = ""
-					}
-					payload["fields"] = fields
-				}
-			}
 		}
 		// Legacy worker results may still contain these fields during rollout.
 		// They are no longer part of the ledger contract.
@@ -181,10 +166,77 @@ func (service *Service) ledgerResult(ctx context.Context, raw []byte) (bool, err
 		if target == "" {
 			return false, fmt.Errorf("ledger destination unavailable")
 		}
-		effects = append(effects, Effect{ID: m.ID + ":ledger", MessageID: m.ID, Kind: "ledger", Target: target, Body: string(body), Status: status, LedgerRef: refKey})
+		effects = append(effects, Effect{ID: m.ID + ":ledger", MessageID: m.ID, Kind: "ledger", Target: target, Body: string(body), Status: status, LedgerRef: refKey, LedgerPrepare: refKey != ""})
+	}
+	if result.AttachmentReview && m.Mail.Incomplete && service.Config.LedgerTarget != "" {
+		status := "pending"
+		if service.Config.DryRun {
+			status = "preview"
+		}
+		effects = append(effects, Effect{ID: m.ID + ":ledger-attachment-review", MessageID: m.ID, Kind: "telegram", Target: service.Config.LedgerTarget, Body: "Spend ledger: invoice or receipt in an attachment needs review\n" + service.link(m, ""), Status: status})
 	}
 	m.LedgerDone = true
 	return false, service.Store.saveMessage(ctx, m, effects)
+}
+
+func referenceAppears(ref, text string) bool {
+	pattern := `(?i)(^|[^a-z0-9_-])` + regexp.QuoteMeta(ref) + `($|[^a-z0-9_-])`
+	return regexp.MustCompile(pattern).MatchString(text)
+}
+
+// Resolve an order reference only before the first attempt. Persisting the
+// resolved payload with inflight state makes every retry byte-for-byte stable.
+func (store *Store) prepareLedger(ctx context.Context, effect *Effect) error {
+	if !effect.LedgerPrepare {
+		return nil
+	}
+	effect.LedgerPrepare = false
+	var entryID int64
+	err := store.db.QueryRowContext(ctx, "SELECT entry_id FROM inbox_ledger_refs WHERE id=?", effect.LedgerRef).Scan(&entryID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if entryID <= 0 {
+		return nil
+	}
+	var current struct {
+		Fields ledgerFields `json:"fields"`
+	}
+	if err := json.Unmarshal([]byte(effect.Body), &current); err != nil {
+		return err
+	}
+	prior, err := store.effects(ctx, "json_extract(data,'$.ledger_ref')=? AND json_extract(data,'$.status')='done'", effect.LedgerRef)
+	if err != nil {
+		return err
+	}
+	for _, existing := range prior {
+		var saved struct {
+			Fields ledgerFields `json:"fields"`
+		}
+		if existing.Receipt != strconv.FormatInt(entryID, 10) || json.Unmarshal([]byte(existing.Body), &saved) != nil {
+			continue
+		}
+		a, aOK := new(big.Rat).SetString(current.Fields.Amount)
+		b, bOK := new(big.Rat).SetString(saved.Fields.Amount)
+		if !aOK || !bOK || a.Cmp(b) != 0 || current.Fields.Currency == "" || current.Fields.Currency != saved.Fields.Currency {
+			continue
+		}
+		var body map[string]any
+		if err := json.Unmarshal([]byte(effect.Body), &body); err != nil {
+			return err
+		}
+		body["entry_id"] = entryID
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		effect.Body = string(encoded)
+		return nil
+	}
+	return nil
 }
 
 // Commit the accepted receipt and its notification together, so a crash after
@@ -221,6 +273,39 @@ func (store *Store) saveLedgerReceipt(ctx context.Context, effect Effect, target
 	}
 	if fields.SourceURL != "" {
 		body += "\n" + fields.SourceURL
+	}
+	if effect.Status == "done" && fields.Merchant != "" && fields.Date != "" {
+		day, dayErr := time.Parse("2006-01-02", fields.Date)
+		if dayErr == nil {
+			previous, err := store.effects(ctx, "json_extract(data,'$.kind')='ledger' AND json_extract(data,'$.status')='done'")
+			if err != nil {
+				return err
+			}
+			shown := 0
+			for _, other := range previous {
+				if other.ID == effect.ID || other.Receipt == effect.Receipt {
+					continue
+				}
+				var candidate struct {
+					Fields ledgerFields `json:"fields"`
+				}
+				if json.Unmarshal([]byte(other.Body), &candidate) != nil || !strings.EqualFold(strings.TrimSpace(fields.Merchant), strings.TrimSpace(candidate.Fields.Merchant)) {
+					continue
+				}
+				otherDay, err := time.Parse("2006-01-02", candidate.Fields.Date)
+				if err != nil || day.Sub(otherDay) > 7*24*time.Hour || otherDay.Sub(day) > 7*24*time.Hour {
+					continue
+				}
+				if shown == 0 {
+					body += "\nPossible duplicate; check before merging:"
+				}
+				body += "\n" + candidate.Fields.Date + " " + candidate.Fields.Amount + " " + candidate.Fields.Currency + "\n" + candidate.Fields.SourceURL
+				shown++
+				if shown == 3 {
+					break
+				}
+			}
+		}
 	}
 	notice := Effect{ID: effect.MessageID + ":ledger-telegram", MessageID: effect.MessageID, Kind: "telegram", Target: target, Body: body, Status: "pending"}
 	tx, err := store.db.BeginTx(ctx, nil)
