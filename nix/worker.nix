@@ -8,7 +8,10 @@
 }:
 writeShellApplication {
   name = "chatting-worker";
-  runtimeInputs = [ python314 poppler-utils ];
+  runtimeInputs = [
+    python314
+    poppler-utils
+  ];
   text = ''
     export PYTHONPATH=${src}''${PYTHONPATH:+:$PYTHONPATH}
     exec python -m app.worker.main "$@"
