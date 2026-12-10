@@ -49,7 +49,13 @@ def prepare(
         return None
     kind = task.get("kind")
     if kind == "personal_inbox.ledger_extract.v1":
-        validate_task({**task, "kind": "personal_inbox.classify.v1"})
+        validate_task(
+            {
+                k: v
+                for k, v in {**task, "kind": "personal_inbox.classify.v1"}.items()
+                if k not in {"pdf_paths", "pdf_unavailable"}
+            }
+        )
         return "ledger:" + task["message_id"], lambda: diagnostics.at_stage(
             "ledger_extract",
             extract_ledger,

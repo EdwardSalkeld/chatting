@@ -164,13 +164,14 @@ type Performer interface {
 }
 
 type Service struct {
-	Config    Config
-	Store     *Store
-	Broker    Broker
-	Mail      Mailbox
-	Folders   *Resolver
-	Performer Performer
-	Now       func() time.Time
+	Config         Config
+	Store          *Store
+	Broker         Broker
+	Mail           Mailbox
+	Folders        *Resolver
+	Performer      Performer
+	Now            func() time.Time
+	AttachmentRoot string
 
 	mu        sync.Mutex
 	accountMu sync.RWMutex
@@ -318,6 +319,7 @@ func (service *Service) store(ctx context.Context, inbox string, ids []string, l
 			BodyChars: len([]rune(view.Body)), Created: service.Now().Unix(), LedgerEligible: ledgerEligible && service.Config.LedgerURL != ""}
 		if message.LedgerEligible {
 			message.LedgerEndpoint = service.Config.LedgerURL
+			message.Attachments = email.Attachments
 		}
 		if err := service.Store.insertMessage(ctx, message); err != nil {
 			return err
