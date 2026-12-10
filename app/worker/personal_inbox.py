@@ -147,7 +147,9 @@ def _process_one(
     rules_repo: str = "",
     store: SQLiteStateStore | None = None,
 ) -> bool:
-    picked = broker.pickup_json(TASKS_QUEUE, timeout_seconds=120, wait_seconds=1)
+    # PDF rendering and two model calls can exceed the old two-minute lease.
+    # Keep the result in one worker until it can be cached and acknowledged.
+    picked = broker.pickup_json(TASKS_QUEUE, timeout_seconds=600, wait_seconds=1)
     if picked is None:
         return False
     diagnostics.identify(picked.payload)
