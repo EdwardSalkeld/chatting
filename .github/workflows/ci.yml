@@ -22,18 +22,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Download bbmb-server release
-        run: |
-          curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL \
-            -o "${{ runner.temp }}/bbmb-server-linux-amd64" \
-            https://github.com/EdwardSalkeld/bbmb/releases/latest/download/bbmb-server-linux-amd64
-          curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL \
-            -o "${{ runner.temp }}/bbmb-server-linux-amd64.sha256" \
-            https://github.com/EdwardSalkeld/bbmb/releases/latest/download/bbmb-server-linux-amd64.sha256
-          (
-            cd "${{ runner.temp }}"
-            sha256sum -c bbmb-server-linux-amd64.sha256
-          )
-          chmod +x "${{ runner.temp }}/bbmb-server-linux-amd64"
+        run: .github/scripts/download-bbmb-server.sh "${{ runner.temp }}"
 
       - name: Set up Python
         uses: actions/setup-python@v7

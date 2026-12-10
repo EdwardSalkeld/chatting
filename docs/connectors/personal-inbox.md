@@ -349,8 +349,19 @@ from the account and message ID. It retries ambiguous network failures with
 the same event. A rejected event is held for reconciliation; a successful
 receipt and its Telegram notification are stored together. Telegram failures
 remain visible as uncertain effects rather than being silently discarded.
-Newly extracted messages are recorded separately and can be merged in the
-ledger. Manual ledger corrections remain locked by the ledger.
+For an order update, the extractor may return an explicit reference found in
+the message. The handler links it to a prior entry only for the same merchant,
+reference, amount and currency; refunds, cancellations and failed payments
+are not order updates. It resolves the link before the first delivery attempt
+and freezes it for retries. Other same-merchant entries within seven days are
+flagged as possible duplicates in the delivery notice, not merged. Manual
+ledger corrections remain locked by the ledger.
+
+When the message explicitly says an invoice or receipt is attached but the
+amount is not in the text, a separate review notice links to the email. The
+model must quote that statement from the screened text and the message must be
+marked incomplete; no attachment is opened or sent to the model. This is a
+best-effort screen and only applies to newly processed mail.
 The `ledger_publish` cycle step exposes extraction problems in the existing
 personal inbox health view.
 

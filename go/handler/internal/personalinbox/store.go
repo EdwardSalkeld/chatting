@@ -35,16 +35,17 @@ type Message struct {
 }
 
 type Effect struct {
-	ID        string `json:"id"`
-	MessageID string `json:"message_id"`
-	Kind      string `json:"kind"`
-	Category  string `json:"category,omitempty"`
-	Target    string `json:"target"`
-	Body      string `json:"body"`
-	Status    string `json:"status"`
-	Receipt   string `json:"receipt,omitempty"`
-	Note      string `json:"note,omitempty"`
-	LedgerRef string `json:"ledger_ref,omitempty"`
+	ID            string `json:"id"`
+	MessageID     string `json:"message_id"`
+	Kind          string `json:"kind"`
+	Category      string `json:"category,omitempty"`
+	Target        string `json:"target"`
+	Body          string `json:"body"`
+	Status        string `json:"status"`
+	Receipt       string `json:"receipt,omitempty"`
+	Note          string `json:"note,omitempty"`
+	LedgerRef     string `json:"ledger_ref,omitempty"`
+	LedgerPrepare bool   `json:"ledger_prepare,omitempty"`
 }
 
 type Store struct {

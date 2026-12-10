@@ -28,6 +28,38 @@ def _get(port: int, path: str):
 
 
 class WorkerActivityTests(unittest.TestCase):
+    def test_quota_review_api_resumes_and_rejects_stale_actions(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = SQLiteStateStore(str(Path(tmpdir) / "worker.db"))
+            task = self._build_task_message()
+            store.stage_inbox_task(task)
+            store.claim_next_inbox_task()
+            store.park_codex_quota_task(task.task_id)
+            store.release_codex_quota_task(task.task_id, safe_to_retry=False)
+            server = start_worker_activity_server(
+                host="127.0.0.1", port=0, monitor=WorkerActivityMonitor(store=store)
+            )
+            port = server.server.server_address[1]
+            try:
+                self.assertEqual(
+                    _get(port, "/api/quota-interrupted")["tasks"][0]["task_id"],
+                    task.task_id,
+                )
+                url = f"http://127.0.0.1:{port}/api/quota-interrupted/{quote(task.task_id, safe='')}/resume"
+                with urllib.request.urlopen(
+                    urllib.request.Request(url, data=b"", method="POST")
+                ) as response:
+                    self.assertEqual(response.status, 200)
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    urllib.request.urlopen(
+                        urllib.request.Request(url, data=b"", method="POST")
+                    )
+                self.assertEqual(caught.exception.code, 409)
+                caught.exception.close()
+                self.assertEqual(_get(port, "/api/quota-interrupted")["tasks"], [])
+            finally:
+                server.shutdown()
+
     def _build_task_message(self, content: str = "hello") -> TaskQueueMessage:
         envelope = TaskEnvelope(
             id="telegram:1",
