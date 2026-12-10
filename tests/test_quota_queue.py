@@ -46,11 +46,22 @@ class QuotaQueueTests(unittest.TestCase):
         self.store.claim_next_inbox_task()
         self.store.park_codex_quota_task(first.task_id)
         self.store.recover_inbox_tasks()
-        self.assertEqual(self.store.get_inbox_task(task_id=first.task_id).state, "completed")
+        self.assertEqual(
+            self.store.get_inbox_task(task_id=first.task_id).state, "completed"
+        )
         self.assertEqual(self.store.interrupted_quota_tasks(), [])
-        self.assertTrue(any(e["phase"] == "quota_discarded" for e in self.store.list_recent_worker_activity(limit=100)))
-        self.store.record_codex_quota({"ordinary_usage_allowed": True, "windows": []}, 10**12)
-        self.assertEqual(self.store.claim_next_inbox_task().task_message.task_id, second.task_id)
+        self.assertTrue(
+            any(
+                e["phase"] == "quota_discarded"
+                for e in self.store.list_recent_worker_activity(limit=100)
+            )
+        )
+        self.store.record_codex_quota(
+            {"ordinary_usage_allowed": True, "windows": []}, 10**12
+        )
+        self.assertEqual(
+            self.store.claim_next_inbox_task().task_message.task_id, second.task_id
+        )
 
     def test_block_stages_work_then_releases_in_order_after_fresh_read(self):
         self.store.record_codex_quota(
@@ -106,17 +117,32 @@ class QuotaQueueTests(unittest.TestCase):
         self.store.stage_inbox_task(task)
         self.store.stage_inbox_task(later)
         claim = self.store.claim_next_inbox_task()
-        executor = StepExecutor(lambda *_: ExecutionResult(
-            errors=["app_server_error: usageLimitExceeded"], stdout=quota_transcript(True)))
-        _process_claimed_task(store=self.store, inbox_task=claim, executor=executor,
-                              max_attempts=1, activity_monitor=WorkerActivityMonitor(store=self.store),
-                              handler_egress_url="http://invalid/egress")
-        self.assertEqual(self.store.get_inbox_task(task_id=task.task_id).state, "completed")
+        executor = StepExecutor(
+            lambda *_: ExecutionResult(
+                errors=["app_server_error: usageLimitExceeded"],
+                stdout=quota_transcript(True),
+            )
+        )
+        _process_claimed_task(
+            store=self.store,
+            inbox_task=claim,
+            executor=executor,
+            max_attempts=1,
+            activity_monitor=WorkerActivityMonitor(store=self.store),
+            handler_egress_url="http://invalid/egress",
+        )
+        self.assertEqual(
+            self.store.get_inbox_task(task_id=task.task_id).state, "completed"
+        )
         self.assertEqual(self.store.interrupted_quota_tasks(), [])
         events = self.store.list_recent_worker_activity(limit=100)
         self.assertTrue(any(event["phase"] == "quota_discarded" for event in events))
-        self.store.record_codex_quota({"ordinary_usage_allowed": True, "windows": []}, 10**12)
-        self.assertEqual(self.store.claim_next_inbox_task().task_message.task_id, later.task_id)
+        self.store.record_codex_quota(
+            {"ordinary_usage_allowed": True, "windows": []}, 10**12
+        )
+        self.assertEqual(
+            self.store.claim_next_inbox_task().task_message.task_id, later.task_id
+        )
 
     def test_heartbeat_remains_runnable_during_quota_block(self):
         self.store.record_codex_quota(
