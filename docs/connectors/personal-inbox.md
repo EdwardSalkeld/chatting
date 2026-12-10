@@ -369,7 +369,7 @@ images are assessed by the extraction and verification model calls.
 
 Unrenderable, encrypted, oversized or unavailable PDFs produce a review
 notice linking to the email. The handler retains staged files for seven days
-after their last use and removes stale PDFs when preparing later attachments.
+after their last use and removes stale PDFs during inbox processing.
 This applies to newly discovered mail; older messages are not replayed.
 The `ledger_publish` cycle step exposes extraction problems in the existing
 personal inbox health view.

@@ -3,7 +3,9 @@ package personalinbox
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/connectors/jmap"
 )
@@ -69,5 +71,29 @@ func TestLedgerPublishesPDFPathToWorker(t *testing.T) {
 	}
 	if _, err := os.Stat(paths[0]); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLedgerCleansStalePDFsWithoutNewMessages(t *testing.T) {
+	service, _, _, _ := fixture(t)
+	service.AttachmentRoot = t.TempDir()
+	service.Config.LedgerURL = "https://ledger.example"
+	dir := filepath.Join(service.AttachmentRoot, "personal-inbox-ledger")
+	if err := os.Mkdir(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "old.pdf")
+	if err := os.WriteFile(file, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	if err := os.Chtimes(file, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.publishLedger(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatal("stale PDF was not removed")
 	}
 }
