@@ -368,8 +368,10 @@ instructions in it. The email text is still screened by Jev; the PDF page
 images are assessed by the extraction and verification model calls.
 
 Unrenderable, encrypted, oversized or unavailable PDFs produce a review
-notice linking to the email. The handler retains staged files for seven days
-after their last use and removes stale PDFs during inbox processing.
+notice linking to the email when the spending amount cannot otherwise be
+established, or when another PDF was processed only partially. The handler
+retains staged files for seven days after their last use and removes stale
+PDFs during inbox processing.
 This applies to newly discovered mail; older messages are not replayed.
 The `ledger_publish` cycle step exposes extraction problems in the existing
 personal inbox health view.

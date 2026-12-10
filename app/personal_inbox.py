@@ -293,7 +293,7 @@ def extract_ledger(
         result = _extract_ledger(
             task, jev_key=jev_key, summary_model=summary_model, images=images
         )
-        if unavailable:
+        if unavailable and (paths or not result.get("fields", {}).get("amount")):
             result["attachment_review"] = True
         return result
 

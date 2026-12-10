@@ -469,3 +469,42 @@ def test_large_page_count_requests_review_without_rendering(monkeypatch, tmp_pat
         ]
         is True
     )
+
+
+def test_unavailable_pdf_does_not_alert_when_email_has_amount(monkeypatch):
+    monkeypatch.setattr(
+        personal_inbox,
+        "jev_triage",
+        lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
+    )
+    answers = iter(
+        [
+            {
+                "relevant": True,
+                "order_reference": None,
+                "order_update": False,
+                "attachment_review": False,
+                "attachment_quote": None,
+                "fields": {"merchant": "Shop", "amount": "4.70", "currency": "GBP"},
+            },
+            {"decision": "supported", "quote": "Your order total is £4.70"},
+        ]
+    )
+    monkeypatch.setattr(
+        personal_inbox, "codex_structured", lambda *a, **k: next(answers)
+    )
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "order",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "shop",
+            "subject": "Order",
+            "date": "",
+            "body": "Your order total is £4.70.",
+            "incomplete": True,
+        },
+        "pdf_unavailable": True,
+    }
+    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    assert result["fields"]["amount"] == "4.70" and result["attachment_review"] is False
