@@ -832,6 +832,11 @@ func (service *Service) perform(ctx context.Context) error {
 		if effect.Kind == "file" && service.Config.Folder(effect.Category) != effect.Target {
 			continue
 		}
+		if effect.Kind == "ledger" {
+			if err := service.Store.prepareLedger(ctx, &effect); err != nil {
+				return err
+			}
+		}
 		effect.Status = "inflight"
 		if err := service.Store.saveEffect(ctx, effect); err != nil {
 			return err

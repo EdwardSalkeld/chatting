@@ -71,7 +71,7 @@ def test_extraction_outputs_only_structured_facts(monkeypatch):
             "from": "shop",
             "subject": "Order",
             "date": "",
-            "body": "Your order is confirmed and paid. private body",
+            "body": "Your order ORD-1234 is confirmed and paid. private body",
             "incomplete": False,
         },
     }
@@ -85,9 +85,15 @@ def test_extraction_outputs_only_structured_facts(monkeypatch):
             {
                 "relevant": True,
                 "order_reference": "ORD-1234",
+                "order_update": True,
+                "attachment_review": False,
+                "attachment_quote": None,
                 "fields": {"merchant": "Shop", "amount": "12.50"},
             },
-            {"decision": "supported", "quote": "Your order is confirmed and paid."},
+            {
+                "decision": "supported",
+                "quote": "Your order ORD-1234 is confirmed and paid.",
+            },
         ]
     )
     monkeypatch.setattr(
@@ -130,6 +136,9 @@ def test_promotional_offer_requires_real_evidence(monkeypatch, decision, quote, 
             {
                 "relevant": True,
                 "order_reference": None,
+                "order_update": False,
+                "attachment_review": False,
+                "attachment_quote": None,
                 "fields": {"merchant": "Shop", "amount": "3.60"},
             },
             {"decision": decision, "quote": quote},
@@ -168,9 +177,58 @@ def test_extraction_never_passes_unscreened_tail(monkeypatch):
 
     def extract(_prompt, mail, _schema, **_kwargs):
         assert mail["body"] == seen[0]
-        return {"relevant": False, "order_reference": None, "fields": {}}
+        return {
+            "relevant": False,
+            "order_reference": None,
+            "order_update": False,
+            "attachment_review": False,
+            "attachment_quote": None,
+            "fields": {},
+        }
 
     monkeypatch.setattr(personal_inbox, "jev_triage", screen)
     monkeypatch.setattr(personal_inbox, "codex_structured", extract)
     personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
     assert len(seen[0]) == personal_inbox.LEDGER_EXCERPT_CHARS
+
+
+def test_attachment_invoice_review_requires_quoted_evidence(monkeypatch):
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "folio",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "hotel",
+            "subject": "Your stay",
+            "date": "",
+            "body": "We have attached your invoice to this email.",
+            "incomplete": True,
+        },
+    }
+    monkeypatch.setattr(
+        personal_inbox,
+        "jev_triage",
+        lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
+    )
+    response = {
+        "relevant": False,
+        "order_reference": None,
+        "order_update": False,
+        "attachment_review": True,
+        "attachment_quote": "attached your invoice to this email",
+        "fields": {},
+    }
+    monkeypatch.setattr(personal_inbox, "codex_structured", lambda *a, **k: response)
+    assert (
+        personal_inbox.extract_ledger(task, jev_key="test", summary_model="")[
+            "attachment_review"
+        ]
+        is True
+    )
+    response["attachment_quote"] = "this is a fabricated invoice quote"
+    assert (
+        personal_inbox.extract_ledger(task, jev_key="test", summary_model="")[
+            "attachment_review"
+        ]
+        is False
+    )
