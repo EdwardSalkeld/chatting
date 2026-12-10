@@ -81,7 +81,7 @@ class AppServerExecutorTests(unittest.TestCase):
         self.assertEqual(len({t["params"]["threadId"] for t in turns}), 3)
         self.assertEqual(len({t["params"]["cwd"] for t in turns}), 1)
 
-    def test_quota_retry_gets_new_journal_identity_without_changing_thread(self):
+    def test_message_after_quota_discard_continues_same_thread(self):
         task = _telegram_task(998)
         self.store.stage_inbox_task(task)
         self.assertIsNotNone(self.store.claim_next_inbox_task())
@@ -89,7 +89,7 @@ class AppServerExecutorTests(unittest.TestCase):
         original = self.calls("turn/start")[-1]["params"]["threadId"]
         self.store.park_codex_quota_task(task.task_id)
         self.store.release_codex_quota_task(task.task_id, safe_to_retry=True)
-        self.assertEqual(self.executor.execute(task.envelope).errors, [])
+        self.assertEqual(self.executor.execute(_telegram_task(999).envelope).errors, [])
         self.assertEqual(len(self.calls("turn/start")), 2)
         self.assertEqual(self.calls("turn/start")[-1]["params"]["threadId"], original)
 

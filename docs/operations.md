@@ -63,15 +63,10 @@ already-delivered closing work continue. A later successful quota read that
 reports usage allowed resumes claims; a stale or failed read does not clear the
 gate. A Codex `usageLimitExceeded` failure also closes the gate immediately.
 
-A failed app-server turn is automatically queued for retry only if its complete
-structured transcript confirms the quota error occurred before any tool action
-or visible reply. Other interrupted turns remain in `quota_interrupted`, which
-preserves the task and blocks later work in that work item until reviewed. The
-`chatting_codex_quota_interrupted_tasks` gauge exposes these for alerting. Inspect
-worker activity and actual external state before choosing to resume; the command
-`python3 -P -m app.main_quota --db <worker-db>` lists task IDs, and adding
-`--resume <task-id>` queues a reviewed task. The gate still applies. A resumed
-turn is instructed to check prior work and avoid repeating side effects.
+A turn interrupted by quota is discarded and recorded in worker activity. Its
+work item remains available for a later message. Incoming tasks stay queued
+until quota is available. Existing interrupted tasks are discarded on worker
+recovery, and their attached follow-ups are released.
 
 #### Speculative quota work
 

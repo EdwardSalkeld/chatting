@@ -264,15 +264,14 @@ class SQLiteStateStore:
         now = format_utc(datetime.now(timezone.utc))
         with self._transaction() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            state = "pending" if safe_to_retry else "quota_interrupted"
             updated = connection.execute(
-                "UPDATE worker_inbox SET state=?, lease_owner=NULL, updated_at=? WHERE task_id=? AND state='quota_interrupted'",
-                (state, now, task_id),
+                "UPDATE worker_inbox SET state='completed', lease_owner=NULL, updated_at=? WHERE task_id=? AND state='quota_interrupted'",
+                (now, task_id),
             )
-            if safe_to_retry and updated.rowcount:
+            if updated.rowcount:
                 connection.execute(
-                    "INSERT INTO codex_quota_retries VALUES (?, 1) ON CONFLICT(task_id) DO UPDATE SET attempts=attempts+1",
-                    (task_id,),
+                    "INSERT INTO worker_activity_events (occurred_at, task_id, envelope_id, phase, summary, detail_json, work_item_id) SELECT ?, task_id, json_extract(task_payload_json, '$.envelope.id'), 'quota_discarded', 'Task stopped by quota and discarded', '{}', work_item_id FROM worker_inbox WHERE task_id=?",
+                    (now, task_id),
                 )
             connection.execute(
                 "UPDATE worker_inbox SET state='pending', parent_task_id=NULL, updated_at=? WHERE parent_task_id=? AND state='attached'",
@@ -837,6 +836,14 @@ class SQLiteStateStore:
             connection.executemany(
                 "INSERT INTO supervised_tasks (task_id) VALUES (?)",
                 [(task_id,) for task_id in supervised_task_ids],
+            )
+            connection.execute(
+                "INSERT INTO worker_activity_events (occurred_at, task_id, envelope_id, phase, summary, detail_json, work_item_id) SELECT ?, task_id, json_extract(task_payload_json, '$.envelope.id'), 'quota_discarded', 'Task stopped by quota and discarded', '{}', work_item_id FROM worker_inbox WHERE state='quota_interrupted' AND task_id NOT IN (SELECT task_id FROM supervised_tasks)",
+                (now,),
+            )
+            connection.execute(
+                "UPDATE worker_inbox SET state='completed', lease_owner=NULL, updated_at=? WHERE state='quota_interrupted' AND task_id NOT IN (SELECT task_id FROM supervised_tasks)",
+                (now,),
             )
             connection.execute(
                 "UPDATE worker_inbox SET lease_owner = NULL WHERE lease_owner IS NOT NULL "

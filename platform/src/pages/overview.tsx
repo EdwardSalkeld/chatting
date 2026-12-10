@@ -1,5 +1,4 @@
 import { useMemo, type ReactNode } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -21,7 +20,6 @@ import {
 import { DataTable, type Column } from '@/components/table'
 import {
   ApiError,
-  api,
   useActivity,
   useDayRuns,
   useDeadLetters,
@@ -61,98 +59,6 @@ const ATTENTION_ROWS = 6,
   RECENT_ROWS = 5,
   UPCOMING_ROWS = 6
 const time = timeMs
-
-function QuotaReview() {
-  const client = useQueryClient()
-  const items = useItems()
-  const query = useQuery({
-    queryKey: ['quota-interrupted'],
-    queryFn: () =>
-      api<{
-        tasks: {
-          task_id: string
-          work_item_id: string | null
-          staged_at: string
-          lease_owner: string | null
-        }[]
-      }>('worker/quota-interrupted'),
-    refetchInterval: 4000,
-  })
-  const action = useMutation({
-    mutationFn: ({ task, choice }: { task: string; choice: 'resume' | 'discard' }) =>
-      api(`worker/quota-interrupted/${encode(task)}/${choice}`, { method: 'POST' }),
-    onSettled: () => {
-      void client.invalidateQueries({ queryKey: ['quota-interrupted'] })
-      void client.invalidateQueries({ queryKey: ['items'] })
-    },
-  })
-  if (query.isError)
-    return (
-      <Panel title="Interrupted tasks">
-        <ErrorText text={query.error.message} />
-      </Panel>
-    )
-  if (!query.data?.tasks.length) return null
-  return (
-    <Panel title="Interrupted by quota" count={query.data.tasks.length}>
-      <p>
-        Review the task activity and any actions it already performed. Later work in the same item
-        waits until you choose.
-      </p>
-      {query.data.tasks.map((task) => (
-        <div
-          key={task.task_id}
-          style={{
-            padding: '0.75rem 0',
-            display: 'flex',
-            gap: '0.75rem',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-          }}
-        >
-          <Link to={`/tasks/${encode(task.task_id)}`}>{task.task_id}</Link>
-          {task.work_item_id && (
-            <Link to={`/items/${encode(task.work_item_id)}`}>
-              {(() => {
-                const item = items.data?.items.find(
-                  (entry) => entry.work_item_id === task.work_item_id,
-                )
-                return item ? itemName(item) : 'Work item'
-              })()}
-            </Link>
-          )}
-          <Button
-            size="sm"
-            disabled={action.isPending || !!task.lease_owner}
-            onClick={() => {
-              if (window.confirm('Resume this task? It may already have performed actions.'))
-                action.mutate({ task: task.task_id, choice: 'resume' })
-            }}
-          >
-            Resume
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={action.isPending || !!task.lease_owner}
-            onClick={() => {
-              if (
-                window.confirm(
-                  'Discard this interrupted task and allow later work to continue? Actions already performed will remain.',
-                )
-              )
-                action.mutate({ task: task.task_id, choice: 'discard' })
-            }}
-          >
-            Discard
-          </Button>
-          {task.lease_owner && <span>Waiting for the previous worker to release this task.</span>}
-        </div>
-      ))}
-      {action.isError && <ErrorText text={action.error.message} />}
-    </Panel>
-  )
-}
 
 export function fmtNext(at: number, now: number) {
   return fmtWhen(at, { now })
@@ -696,7 +602,6 @@ export function Overview() {
         />
       </section>
 
-      <QuotaReview />
       <Panel
         title="Needs attention"
         count={attention.length || null}
