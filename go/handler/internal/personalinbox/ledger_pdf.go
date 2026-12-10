@@ -70,7 +70,9 @@ func (service *Service) ledgerPDFs(ctx context.Context, message Message) ([]stri
 		} else if err != nil {
 			return nil, false, err
 		}
-		_ = os.Chtimes(name, time.Now(), time.Now())
+		if err := os.Chtimes(name, time.Now(), time.Now()); err != nil {
+			return nil, false, err
+		}
 		paths = append(paths, name)
 	}
 	// Files are reproducible from JMAP while the message remains available.
