@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -39,14 +40,16 @@ type Client struct {
 }
 
 type Session struct {
-	APIURL    string `json:"-"`
-	AccountID string `json:"-"`
+	APIURL      string `json:"-"`
+	AccountID   string `json:"-"`
+	DownloadURL string `json:"-"`
 	// MaxCallsInRequest bounds how many method calls may be batched together.
 	MaxCallsInRequest int `json:"-"`
 }
 
 type sessionPayload struct {
 	APIURL          string `json:"apiUrl"`
+	DownloadURL     string `json:"downloadUrl"`
 	PrimaryAccounts map[string]string
 	Capabilities    map[string]json.RawMessage
 }
@@ -54,6 +57,7 @@ type sessionPayload struct {
 func (payload *sessionPayload) UnmarshalJSON(raw []byte) error {
 	var shape struct {
 		APIURL          string                     `json:"apiUrl"`
+		DownloadURL     string                     `json:"downloadUrl"`
 		PrimaryAccounts map[string]string          `json:"primaryAccounts"`
 		Capabilities    map[string]json.RawMessage `json:"capabilities"`
 	}
@@ -61,6 +65,7 @@ func (payload *sessionPayload) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	payload.APIURL = shape.APIURL
+	payload.DownloadURL = shape.DownloadURL
 	payload.PrimaryAccounts = shape.PrimaryAccounts
 	payload.Capabilities = shape.Capabilities
 	return nil
@@ -74,6 +79,9 @@ type EmailAddress struct {
 type BodyPart struct {
 	PartID string `json:"partId"`
 	Type   string `json:"type"`
+	BlobID string `json:"blobId"`
+	Name   string `json:"name"`
+	Size   int64  `json:"size"`
 }
 
 type BodyValue struct {
@@ -100,6 +108,7 @@ type Email struct {
 	ReceivedAt    string               `json:"receivedAt"`
 	Size          int64                `json:"size"`
 	HasAttachment bool                 `json:"hasAttachment"`
+	Attachments   []BodyPart           `json:"attachments"`
 	Preview       string               `json:"preview"`
 	TextBody      []BodyPart           `json:"textBody"`
 	HTMLBody      []BodyPart           `json:"htmlBody"`
@@ -261,7 +270,7 @@ func (client *Client) Session(ctx context.Context) (Session, error) {
 	if strings.TrimSpace(payload.APIURL) == "" || strings.TrimSpace(account) == "" {
 		return Session{}, errors.New("jmap session missing mail account")
 	}
-	session := Session{APIURL: payload.APIURL, AccountID: account, MaxCallsInRequest: 16}
+	session := Session{APIURL: payload.APIURL, DownloadURL: payload.DownloadURL, AccountID: account, MaxCallsInRequest: 16}
 	if core, ok := payload.Capabilities[CoreCapability]; ok {
 		var limits struct {
 			MaxCallsInRequest int `json:"maxCallsInRequest"`
@@ -272,6 +281,49 @@ func (client *Client) Session(ctx context.Context) (Session, error) {
 	}
 	client.session = &session
 	return session, nil
+}
+
+// DownloadPDF fetches a bounded attachment using the server's JMAP download
+// template. The download host must match the API host or Fastmail's
+// documented attachment host.
+func (client *Client) DownloadPDF(ctx context.Context, blobID string, limit int64) ([]byte, error) {
+	session, err := client.Session(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if blobID == "" || limit <= 0 {
+		return nil, errors.New("invalid attachment")
+	}
+	target := session.DownloadURL
+	for key, value := range map[string]string{"{accountId}": session.AccountID, "{blobId}": blobID, "{name}": "attachment.pdf", "{type}": "application/pdf"} {
+		target = strings.ReplaceAll(target, key, url.PathEscape(value))
+	}
+	apiURL, e1 := url.Parse(session.APIURL)
+	downloadURL, e2 := url.Parse(target)
+	if e1 != nil || e2 != nil || downloadURL.Scheme != "https" || (downloadURL.Hostname() != apiURL.Hostname() && downloadURL.Hostname() != "www.fastmailusercontent.com") || downloadURL.User != nil || strings.ContainsAny(target, "{}") {
+		return nil, errors.New("invalid JMAP download endpoint")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, errors.New("invalid attachment request")
+	}
+	req.Header.Set("Authorization", "Bearer "+client.Token)
+	// Do not forward mailbox credentials through redirects.
+	httpClient := *client.HTTP
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	response, err := httpClient.Do(req)
+	if err != nil {
+		return nil, errors.New("attachment download failed")
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return nil, errors.New("attachment download rejected")
+	}
+	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+	if err != nil || int64(len(data)) > limit || !bytes.HasPrefix(data, []byte("%PDF-")) {
+		return nil, errors.New("invalid or oversized PDF")
+	}
+	return data, nil
 }
 
 type invocation struct {
@@ -442,7 +494,7 @@ func (client *Client) Emails(ctx context.Context, ids []string, maxBodyBytes int
 			"accountId": account,
 			"ids":       ids,
 			"properties": []string{"id", "threadId", "mailboxIds", "keywords", "messageId", "subject",
-				"from", "receivedAt", "size", "hasAttachment", "preview", "textBody", "htmlBody",
+				"from", "receivedAt", "size", "hasAttachment", "attachments", "preview", "textBody", "htmlBody",
 				// Required explicitly: the fetch flags below populate bodyValues
 				// but do not add it to an explicit property list.
 				"bodyValues"},

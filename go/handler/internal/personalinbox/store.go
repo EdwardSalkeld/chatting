@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/EdwardSalkeld/chatting/go/handler/internal/connectors/jmap"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -32,6 +34,7 @@ type Message struct {
 	LedgerDone      bool            `json:"ledger_done,omitempty"`
 	LedgerAttempts  int             `json:"ledger_attempts,omitempty"`
 	LedgerEndpoint  string          `json:"ledger_endpoint,omitempty"`
+	Attachments     []jmap.BodyPart `json:"attachments,omitempty"`
 }
 
 type Effect struct {

@@ -47,6 +47,32 @@ func sessionJSON(apiURL string) string {
 		"capabilities":{"urn:ietf:params:jmap:core":{"maxCallsInRequest":42},"urn:ietf:params:jmap:mail":{}}}`, apiURL)
 }
 
+func TestDownloadPDFUsesDiscoveredEndpointAndBoundsContent(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/session" {
+			fmt.Fprintf(w, `{"apiUrl":"https://%s/api","downloadUrl":"https://%s/download/{accountId}/{blobId}/{name}?type={type}","primaryAccounts":{"urn:ietf:params:jmap:mail":"acct"}}`, r.Host, r.Host)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer secret" || r.URL.Path != "/download/acct/blob/attachment.pdf" {
+			t.Errorf("unexpected attachment request")
+		}
+		fmt.Fprint(w, "%PDF-1.4 example")
+	}))
+	defer server.Close()
+	client := &Client{HTTP: server.Client(), Token: "secret", SessionURL: server.URL + "/session"}
+	data, err := client.DownloadPDF(context.Background(), "blob", 100)
+	if err != nil || string(data) != "%PDF-1.4 example" {
+		t.Fatalf("download: %q %v", data, err)
+	}
+	if _, err := client.DownloadPDF(context.Background(), "blob", 6); err == nil {
+		t.Fatal("oversized attachment accepted")
+	}
+	client.session.DownloadURL = "https://attacker.example/{blobId}"
+	if _, err := client.DownloadPDF(context.Background(), "blob", 100); err == nil {
+		t.Fatal("untrusted download host accepted")
+	}
+}
+
 func TestSessionIsDiscoveredAndCached(t *testing.T) {
 	client, calls := fixture(t, func(request *http.Request, _ map[string]any, writer http.ResponseWriter) {
 		if !strings.HasSuffix(request.URL.Path, "/jmap/session") {

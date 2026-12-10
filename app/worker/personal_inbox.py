@@ -49,7 +49,13 @@ def prepare(
         return None
     kind = task.get("kind")
     if kind == "personal_inbox.ledger_extract.v1":
-        validate_task({**task, "kind": "personal_inbox.classify.v1"})
+        validate_task(
+            {
+                k: v
+                for k, v in {**task, "kind": "personal_inbox.classify.v1"}.items()
+                if k not in {"pdf_paths", "pdf_unavailable"}
+            }
+        )
         return "ledger:" + task["message_id"], lambda: diagnostics.at_stage(
             "ledger_extract",
             extract_ledger,
@@ -141,7 +147,9 @@ def _process_one(
     rules_repo: str = "",
     store: SQLiteStateStore | None = None,
 ) -> bool:
-    picked = broker.pickup_json(TASKS_QUEUE, timeout_seconds=120, wait_seconds=1)
+    # PDF rendering and two model calls can exceed the old two-minute lease.
+    # Keep the result in one worker until it can be cached and acknowledged.
+    picked = broker.pickup_json(TASKS_QUEUE, timeout_seconds=600, wait_seconds=1)
     if picked is None:
         return False
     diagnostics.identify(picked.payload)

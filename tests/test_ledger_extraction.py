@@ -284,3 +284,227 @@ def test_attachment_invoice_review_requires_quoted_evidence(monkeypatch):
         ]
         is False
     )
+
+
+def test_pdf_pages_are_used_for_extraction_and_verification(monkeypatch, tmp_path):
+    root = tmp_path / "shared"
+    root.mkdir()
+    pdf = root / ("a" * 64 + ".pdf")
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    monkeypatch.setenv("CHATTING_PERSONAL_PDF_ROOT", str(root))
+    monkeypatch.setattr(
+        personal_inbox,
+        "jev_triage",
+        lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
+    )
+
+    def render(args, **kwargs):
+        if args[0] == "pdfinfo":
+            return SimpleNamespace(stdout="Pages: 1\n")
+        assert args[0] == "pdftoppm"
+        from pathlib import Path
+
+        Path(args[-1] + "-1.png").write_bytes(b"image")
+        return SimpleNamespace(stdout="")
+
+    monkeypatch.setattr(personal_inbox.subprocess, "run", render)
+    calls = []
+
+    def model(prompt, payload, schema, **kwargs):
+        calls.append(kwargs.get("images"))
+        assert kwargs["images"] and len(kwargs["images"]) == 1
+        if len(calls) == 1:
+            return {
+                "relevant": True,
+                "order_reference": None,
+                "order_update": False,
+                "attachment_review": False,
+                "attachment_quote": None,
+                "fields": {"merchant": "Hotel", "amount": "42.50", "currency": "GBP"},
+            }
+        return {"decision": "supported", "quote": "Hotel invoice total £42.50"}
+
+    monkeypatch.setattr(personal_inbox, "codex_structured", model)
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "folio",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "hotel",
+            "subject": "Your stay",
+            "date": "",
+            "body": "Your invoice is attached.",
+            "incomplete": True,
+        },
+        "pdf_paths": [str(pdf)],
+    }
+    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    assert result["fields"]["amount"] == "42.50"
+    assert len(calls) == 2 and result["attachment_review"] is False
+
+
+def test_unreadable_pdf_requests_review(monkeypatch, tmp_path):
+    monkeypatch.setenv("CHATTING_PERSONAL_PDF_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        personal_inbox,
+        "jev_triage",
+        lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
+    )
+    monkeypatch.setattr(
+        personal_inbox,
+        "codex_structured",
+        lambda *a, **k: {
+            "relevant": False,
+            "order_reference": None,
+            "order_update": False,
+            "attachment_review": False,
+            "attachment_quote": None,
+            "fields": {},
+        },
+    )
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "folio",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "hotel",
+            "subject": "Your stay",
+            "date": "",
+            "body": "Your invoice is attached.",
+            "incomplete": True,
+        },
+        "pdf_paths": [str(tmp_path / ("a" * 64 + ".pdf"))],
+    }
+    assert (
+        personal_inbox.extract_ledger(task, jev_key="test", summary_model="")[
+            "attachment_review"
+        ]
+        is True
+    )
+
+
+def test_uncertain_visual_verification_requests_review(monkeypatch):
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "folio",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "hotel",
+            "subject": "Invoice",
+            "date": "",
+            "body": "Your invoice is attached.",
+            "incomplete": True,
+        },
+    }
+    monkeypatch.setattr(
+        personal_inbox,
+        "jev_triage",
+        lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
+    )
+    answers = iter(
+        [
+            {
+                "relevant": True,
+                "order_reference": None,
+                "order_update": False,
+                "attachment_review": False,
+                "attachment_quote": None,
+                "fields": {"merchant": "Hotel", "amount": "42.50", "currency": "GBP"},
+            },
+            {"decision": "uncertain", "quote": None},
+        ]
+    )
+    monkeypatch.setattr(
+        personal_inbox, "codex_structured", lambda *a, **k: next(answers)
+    )
+    result = personal_inbox._extract_ledger(
+        task, jev_key="test", summary_model="", images=["invoice.png"]
+    )
+    assert result["relevant"] is False and result["attachment_review"] is True
+
+
+def test_large_page_count_requests_review_without_rendering(monkeypatch, tmp_path):
+    pdf = tmp_path / ("b" * 64 + ".pdf")
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    monkeypatch.setenv("CHATTING_PERSONAL_PDF_ROOT", str(tmp_path))
+    monkeypatch.setattr(
+        personal_inbox,
+        "jev_triage",
+        lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
+    )
+    monkeypatch.setattr(
+        personal_inbox,
+        "codex_structured",
+        lambda *a, **k: {
+            "relevant": False,
+            "order_reference": None,
+            "order_update": False,
+            "attachment_review": False,
+            "attachment_quote": None,
+            "fields": {},
+        },
+    )
+
+    def pdfinfo(args, **kwargs):
+        assert args[0] == "pdfinfo", "oversized document must not be rendered"
+        return SimpleNamespace(stdout="Pages: 7\n")
+
+    monkeypatch.setattr(personal_inbox.subprocess, "run", pdfinfo)
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "folio",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "hotel",
+            "subject": "Invoice",
+            "date": "",
+            "body": "Your invoice is attached.",
+            "incomplete": True,
+        },
+        "pdf_paths": [str(pdf)],
+    }
+    assert (
+        personal_inbox.extract_ledger(task, jev_key="test", summary_model="")[
+            "attachment_review"
+        ]
+        is True
+    )
+
+
+def test_unavailable_pdf_does_not_alert_when_email_has_amount(monkeypatch):
+    monkeypatch.setattr(
+        personal_inbox,
+        "jev_triage",
+        lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
+    )
+    answers = iter(
+        [
+            {
+                "relevant": True,
+                "order_reference": None,
+                "order_update": False,
+                "attachment_review": False,
+                "attachment_quote": None,
+                "fields": {"merchant": "Shop", "amount": "4.70", "currency": "GBP"},
+            },
+            {"decision": "supported", "quote": "Your order total is £4.70"},
+        ]
+    )
+    monkeypatch.setattr(
+        personal_inbox, "codex_structured", lambda *a, **k: next(answers)
+    )
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "order",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "shop",
+            "subject": "Order",
+            "date": "",
+            "body": "Your order total is £4.70.",
+            "incomplete": True,
+        },
+        "pdf_unavailable": True,
+    }
+    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    assert result["fields"]["amount"] == "4.70" and result["attachment_review"] is False

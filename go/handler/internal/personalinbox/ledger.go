@@ -75,12 +75,26 @@ func (service *Service) publishLedger(ctx context.Context) error {
 	if service.Config.LedgerURL == "" {
 		return nil
 	}
+	// Clean up old staging files even on cycles with no new messages.
+	if _, _, err := service.ledgerPDFs(ctx, Message{}); err != nil {
+		return fmt.Errorf("ledger attachment cleanup failed")
+	}
 	messages, err := service.Store.messages(ctx, "json_extract(data,'$.ledger_eligible')=1 AND COALESCE(json_extract(data,'$.ledger_done'),0)=0 AND COALESCE(json_extract(data,'$.ledger_published'),0)<=?", service.Now().Unix()-600)
 	if err != nil {
 		return err
 	}
 	for _, m := range messages {
 		payload := map[string]any{"kind": "personal_inbox.ledger_extract.v1", "message_id": m.ID, "work_item_id": "personal-inbox:" + service.Config.Account, "mail": m.Mail}
+		paths, incomplete, err := service.ledgerPDFs(ctx, m)
+		if err != nil {
+			return fmt.Errorf("ledger attachment preparation failed")
+		}
+		if len(paths) > 0 {
+			payload["pdf_paths"] = paths
+		}
+		if incomplete {
+			payload["pdf_unavailable"] = true
+		}
 		if _, err := service.Broker.PublishJSON(ctx, TasksQueue, payload); err != nil {
 			return fmt.Errorf("ledger extraction publish failed")
 		}

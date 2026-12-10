@@ -1,13 +1,17 @@
 {
   lib,
   python314,
+  poppler-utils,
   writeShellApplication,
   src ? ../.,
   version ? (builtins.fromTOML (builtins.readFile ../pyproject.toml)).project.version,
 }:
 writeShellApplication {
   name = "chatting-worker";
-  runtimeInputs = [ python314 ];
+  runtimeInputs = [
+    python314
+    poppler-utils
+  ];
   text = ''
     export PYTHONPATH=${src}''${PYTHONPATH:+:$PYTHONPATH}
     exec python -m app.worker.main "$@"

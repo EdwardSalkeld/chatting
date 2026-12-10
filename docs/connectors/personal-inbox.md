@@ -357,11 +357,22 @@ and freezes it for retries. Other same-merchant entries within seven days are
 flagged as possible duplicates in the delivery notice, not merged. Manual
 ledger corrections remain locked by the ledger.
 
-When the message explicitly says an invoice or receipt is attached but the
-amount is not in the text, a separate review notice links to the email. The
-model must quote that statement from the screened text and the message must be
-marked incomplete; no attachment is opened or sent to the model. This is a
-best-effort screen and only applies to newly processed mail.
+For newly discovered mail, the handler fetches up to three PDF attachments
+(10 MiB each) into a dedicated directory under the configured shared Telegram
+attachment directory. It sends paths, not file contents, through the broker.
+The worker needs `CHATTING_PERSONAL_PDF_ROOT` set to that dedicated directory
+and `pdfinfo` and `pdftoppm` available on its PATH. It renders up to six pages
+in total as images and supplies them to both extraction and independent
+verification. PDF content is untrusted: the model is instructed to ignore
+instructions in it. The email text is still screened by Jev; the PDF page
+images are assessed by the extraction and verification model calls.
+
+Unrenderable, encrypted, oversized or unavailable PDFs produce a review
+notice linking to the email when the spending amount cannot otherwise be
+established, or when another PDF was processed only partially. The handler
+retains staged files for seven days after their last use and removes stale
+PDFs during inbox processing.
+This applies to newly discovered mail; older messages are not replayed.
 The `ledger_publish` cycle step exposes extraction problems in the existing
 personal inbox health view.
 

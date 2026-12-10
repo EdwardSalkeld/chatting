@@ -64,7 +64,7 @@ func newPersonalInbox(config handlerconfig.Config, broker *bbmb.Adapter) (*perso
 		return nil, err
 	}
 	service := &personalinbox.Service{Config: personal, Store: store, Broker: broker,
-		Mail: mail, Folders: resolver, Now: time.Now}
+		Mail: mail, Folders: resolver, Now: time.Now, AttachmentRoot: config.TelegramAttachmentDir}
 	service.Performer = &personalinbox.HandlerPerformer{Config: personal, Mail: mail, Folders: resolver,
 		HTTP:          &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		TelegramToken: telegram, TelegramBase: config.TelegramAPIBaseURL,
