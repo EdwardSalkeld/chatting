@@ -96,15 +96,21 @@ def request(path: Path, command: str, **fields: object) -> dict:
 class Supervisor:
     def __init__(self, *, slot: int, settings: dict) -> None:
         # Import here to keep the manager/supervisor entrypoints independent.
-        from app.worker.main import _build_executor
+        from app.worker.main import WORKER_DB_PATH_ENV_VAR, _build_executor
 
         self.slot = slot
         self.settings = settings
         self.store = SQLiteStateStore(settings["db_path"])
         self.monitor = WorkerActivityMonitor(store=self.store)
+        configured_executor = _build_executor(
+            settings["config"], settings["config_path"]
+        )
+        executor_env = dict(configured_executor.env or os.environ)
+        executor_env[WORKER_DB_PATH_ENV_VAR] = str(Path(settings["db_path"]).resolve())
         legacy = replace(
-            _build_executor(settings["config"], settings["config_path"]),
+            configured_executor,
             history_store=self.store,
+            env=executor_env,
         )
         self.executor = ConversationExecutor(
             legacy=legacy,

@@ -44,6 +44,7 @@ from app.worker.runtime import (
 )
 
 WORKER_CONFIG_PATH_ENV_VAR = "CHATTING_WORKER_CONFIG_PATH"
+WORKER_DB_PATH_ENV_VAR = "CHATTING_WORKER_DB_PATH"
 LOGGER = logging.getLogger(__name__)
 ALLOWED_WORKER_CONFIG_KEYS = frozenset(
     {
@@ -143,8 +144,9 @@ def _resolve_optional_str(config_value: object, *, setting_name: str) -> str | N
 
 
 def worker_db_path(config: dict[str, object]) -> str | None:
-    """Return the worker database path for the CLIs executors run, if configured."""
-    return _resolve_optional_str(config.get("db_path"), setting_name="db_path")
+    """Return the running worker's resolved database, or its configured path."""
+    value = os.environ.get(WORKER_DB_PATH_ENV_VAR, config.get("db_path"))
+    return _resolve_optional_str(value, setting_name="db_path")
 
 
 def _resolve_int(

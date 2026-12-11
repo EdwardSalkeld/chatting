@@ -16,6 +16,7 @@ from unittest import mock
 
 from app.state import SQLiteStateStore
 from app.worker.supervisor import (
+    Supervisor,
     SupervisorError,
     SupervisorPool,
     _from_previous_boot,
@@ -267,6 +268,16 @@ class SupervisorTests(unittest.TestCase):
             self.store.get_inbox_task(task_id=followup.task_id).state, "attached"
         )
         self.assertIsNone(self.store.claim_next_inbox_task())
+
+    def test_executor_backends_receive_resolved_worker_db_path(self) -> None:
+        supervisor = Supervisor(slot=9, settings=self.settings)
+        expected = str(Path(self.settings["db_path"]).resolve())
+        self.assertEqual(
+            supervisor.executor.legacy.env["CHATTING_WORKER_DB_PATH"], expected
+        )
+        self.assertEqual(
+            supervisor.executor.persistent.env["CHATTING_WORKER_DB_PATH"], expected
+        )
 
     def test_settings_change_waits_for_busy_supervisor_before_replacing_it(
         self,

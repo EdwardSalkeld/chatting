@@ -13,11 +13,13 @@ from app.models import OutboundMessage, RunRecord
 from app.state import SQLiteStateStore
 from app.worker.main import (
     WORKER_CONFIG_PATH_ENV_VAR,
+    WORKER_DB_PATH_ENV_VAR,
     _build_executor_env,
     _log_worker_processed,
     _load_config,
     _replay_egress_outbox,
     unknown_config_keys,
+    worker_db_path,
 )
 from app.worker.runtime import WorkerProcessResult
 from tests.test_egress_client import READ_TIMEOUT_SECONDS, egress_server
@@ -153,6 +155,15 @@ class ReplayEgressOutboxTests(unittest.TestCase):
 
 
 class MainWorkerTests(unittest.TestCase):
+    def test_resolved_supervisor_db_path_wins_over_missing_or_stale_config(
+        self,
+    ) -> None:
+        with patch.dict("os.environ", {WORKER_DB_PATH_ENV_VAR: "/actual/worker.db"}):
+            self.assertEqual(worker_db_path({}), "/actual/worker.db")
+            self.assertEqual(
+                worker_db_path({"db_path": "/stale.db"}), "/actual/worker.db"
+            )
+
     def test_load_config_keeps_unknown_keys_for_the_worker_to_report(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             config_path = Path(tmpdir) / "worker.json"
