@@ -23,7 +23,7 @@ type StagedRecord = sqlitestate.StagedEgressRecord
 type State interface {
 	GetTask(ctx context.Context, taskID string) (*TaskRecord, error)
 	IsTaskCompleted(ctx context.Context, taskID string, envelopeID string) (bool, error)
-	MarkTaskCompleted(ctx context.Context, taskID string, envelopeID string, traceID string) error
+	CompleteStagedEvent(ctx context.Context, taskID, envelopeID, traceID, eventID string) error
 	HasDispatchedEventID(ctx context.Context, taskID string, eventID string) (bool, error)
 	MarkDispatchedEventID(ctx context.Context, taskID string, eventID string) error
 	StageEgressEvent(ctx context.Context, message contracts.EgressQueueMessage) error
@@ -270,7 +270,7 @@ func (engine *Engine) Flush(ctx context.Context, taskID string) (Result, error) 
 			// Completion atomically records the completed task and removes all
 			// staged events and sequence state. Advancing or deduping first can
 			// strand an open task if a later write fails.
-			if err := engine.state.MarkTaskCompleted(ctx, message.TaskID, message.EnvelopeID, message.TraceID); err != nil {
+			if err := engine.state.CompleteStagedEvent(ctx, message.TaskID, message.EnvelopeID, message.TraceID, message.EventID); err != nil {
 				return Result{}, err
 			}
 			if engine.onCompletion != nil {

@@ -522,12 +522,12 @@ type failCompletionOnce struct {
 	failed bool
 }
 
-func (state *failCompletionOnce) MarkTaskCompleted(ctx context.Context, taskID, envelopeID, traceID string) error {
+func (state *failCompletionOnce) CompleteStagedEvent(ctx context.Context, taskID, envelopeID, traceID, eventID string) error {
 	if !state.failed {
 		state.failed = true
 		return errors.New("temporary database failure")
 	}
-	return state.fakeState.MarkTaskCompleted(ctx, taskID, envelopeID, traceID)
+	return state.fakeState.CompleteStagedEvent(ctx, taskID, envelopeID, traceID, eventID)
 }
 
 func TestCompletionFailureLeavesSequenceRetryable(t *testing.T) {
@@ -712,7 +712,10 @@ func (state *fakeState) IsTaskCompleted(_ context.Context, taskID string, envelo
 	return state.completed[taskID] == envelopeID, nil
 }
 
-func (state *fakeState) MarkTaskCompleted(_ context.Context, taskID string, envelopeID string, _ string) error {
+func (state *fakeState) CompleteStagedEvent(ctx context.Context, taskID, envelopeID, _ string, eventID string) error {
+	if err := state.MarkDispatchedEventID(ctx, taskID, eventID); err != nil {
+		return err
+	}
 	state.completed[taskID] = envelopeID
 	delete(state.tasks, taskID)
 	delete(state.staged, taskID)

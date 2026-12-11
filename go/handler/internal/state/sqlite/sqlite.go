@@ -994,6 +994,19 @@ func (store *Store) GetTask(ctx context.Context, taskID string) (*TaskLedgerReco
 }
 
 func (store *Store) MarkTaskCompleted(ctx context.Context, taskID string, envelopeID string, traceID string) error {
+	return store.completeTask(ctx, taskID, envelopeID, traceID, "")
+}
+
+// CompleteStagedEvent persists the completion event ID and completes its task
+// in the same transaction as removal of staged events and sequence state.
+func (store *Store) CompleteStagedEvent(ctx context.Context, taskID, envelopeID, traceID, eventID string) error {
+	if strings.TrimSpace(eventID) == "" {
+		return errors.New("event_id is required")
+	}
+	return store.completeTask(ctx, taskID, envelopeID, traceID, eventID)
+}
+
+func (store *Store) completeTask(ctx context.Context, taskID string, envelopeID string, traceID string, eventID string) error {
 	if strings.TrimSpace(taskID) == "" {
 		return errors.New("task_id is required")
 	}
@@ -1008,6 +1021,14 @@ func (store *Store) MarkTaskCompleted(ctx context.Context, taskID string, envelo
 		return err
 	}
 	defer rollbackUnlessCommitted(tx)
+	if eventID != "" {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT OR IGNORE INTO dispatched_event_ids (task_id, event_id, dispatched_at, work_item_id)
+			VALUES (?, ?, ?, (SELECT work_item_id FROM task_assignments WHERE task_id = ?))`,
+			taskID, eventID, formatTimestamp(time.Now()), taskID); err != nil {
+			return err
+		}
+	}
 
 	if _, err := tx.ExecContext(
 		ctx,
