@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http/httptest"
 	"path/filepath"
@@ -33,7 +34,7 @@ func TestGitHubAuthentication(t *testing.T) {
 		{"malformed signature", "POST", GitHubPath, body, "sha256=garbage", secret, 401},
 		{"sha1", "POST", GitHubPath, body, "sha1=obsolete", secret, 401},
 		{"invalid json", "POST", GitHubPath, "{", sign("{"), secret, 400},
-		{"oversized", "POST", GitHubPath, strings.Repeat("x", MaxBodyBytes+1), "", secret, 413},
+		{"oversized", "POST", GitHubPath, strings.Repeat("x", MaxGitHubBodyBytes+1), "", secret, 413},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
@@ -67,6 +68,18 @@ func TestGitHubAuthentication(t *testing.T) {
 				t.Fatalf("unconfigured filter must log a decision without a preview: %s", logs.String())
 			}
 		})
+	}
+}
+
+func TestGitHubAcceptsSignedPayloadLargerThanProbeLimit(t *testing.T) {
+	secret := []byte("test-secret")
+	body := `{"padding":"` + strings.Repeat("x", MaxBodyBytes) + `"}`
+	r := httptest.NewRequest("POST", GitHubPath, strings.NewReader(body))
+	r.Header.Set("X-Hub-Signature-256", signature(secret, body))
+	w := httptest.NewRecorder()
+	Handler(log.New(io.Discard, "", 0), secret).ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("status = %d", w.Code)
 	}
 }
 

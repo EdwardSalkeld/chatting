@@ -22,6 +22,7 @@ import (
 const Path = "/webhooks/test"
 const GitHubPath = "/webhooks/github"
 const MaxBodyBytes = 64 << 10
+const MaxGitHubBodyBytes = 25 << 20
 const MaxLogBodyBytes = 4096
 
 func Handler(logger *log.Logger, githubSecret []byte, filters ...*Filter) http.Handler {
@@ -40,7 +41,11 @@ func Handler(logger *log.Logger, githubSecret []byte, filters ...*Filter) http.H
 			http.Error(w, "github webhook is not configured", http.StatusServiceUnavailable)
 			return
 		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBodyBytes))
+		limit := int64(MaxBodyBytes)
+		if r.URL.Path == GitHubPath {
+			limit = MaxGitHubBodyBytes
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 		if err != nil {
 			var tooLarge *http.MaxBytesError
 			if errors.As(err, &tooLarge) {
@@ -120,15 +125,6 @@ func Handler(logger *log.Logger, githubSecret []byte, filters ...*Filter) http.H
 			if decision.Disposition == "keep" {
 				fields["task_preview"] = GitHubTaskPreview(body, r.Header.Get("X-GitHub-Event"), r.Header.Get("X-GitHub-Delivery"), time.Now())
 				if preview != nil {
-					if filter.AssignTask != nil {
-						assigned, routeErr := filter.AssignTask(r.Context(), *preview)
-						if routeErr != nil {
-							fields["routing"] = "needs_context"
-							fields["routing_error"] = routeErr.Error()
-						} else {
-							preview = &assigned
-						}
-					}
 					fields["notification_preview"] = preview
 				}
 				if filter.DeliveryEnabled && preview != nil {

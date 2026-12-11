@@ -11,8 +11,8 @@ creates tasks. Keep the control, UI, and metrics listeners private.
 
 When exposing webhooks, configure TLS termination and forward only the exact
 `/webhooks/test` and `/webhooks/github` paths to this listener. Enforce request
-size and rate limits at the public edge. The handler limits bodies to 64 KiB
-and applies read/write/header timeouts.
+size and rate limits at the public edge. The handler limits the test probe to
+64 KiB and GitHub payloads to 25 MiB, and applies read/write/header timeouts.
 
 A 200 JSON response contains `status: received` and a server-generated
 `request_id`, also returned in `X-Request-ID`. Find the same ID in the handler's
@@ -55,18 +55,17 @@ With delivery disabled, each accepted GitHub receipt includes `mode: log_only`; 
 `task_preview` using the existing `chatting.task.v1` BBMB ingress contract
 (`TaskQueueMessage`, with a `TaskEnvelope`). This is a preview only: the public
 receiver has no broker dependency. Keeps also include a compact
-`notification_preview`, assigned to the owning work item when ownership resolves.
-Assignment may create an item/subject association, but logging-only mode never
-writes the task ledger, queues a task or launches a worker. Deploying this change
-keeps logging only because the delivery switch defaults to false.
+`notification_preview`. Previewing does not assign a work item. Live notifications
+are assigned when they are published through the ingress loop; logging-only mode
+does not create assignments, queue a task or launch a worker.
 
 The adapter is event- and repository-independent, so additional subscriptions
 and installations need no adapter changes. It records the event, action,
 repository, sender, receipt time, and payload preview. The payload remains
 limited to the first 4096 bytes with explicit size and truncation evidence;
 extracted string fields and routing headers are limited to 256 bytes. Preview
-content is untrusted external data. Large deliveries remain subject to the
-existing 64 KiB request limit; increasing App subscriptions does not raise it.
+content is untrusted external data. GitHub deliveries remain subject to the
+25 MiB request limit; increasing App subscriptions does not raise it.
 
 Envelope, task, trace and dedupe identities derive from `X-GitHub-Delivery`;
 redeliveries retain those identities but are logged again without a second preview. If that header is
@@ -332,7 +331,7 @@ are committed atomically with pending notifications when delivery is enabled.
 Logging-only previews still depend on journal delivery. State errors return
 500 rather than acknowledging a decision. Signature verification precedes all
 filter/state access. Payload previews still cap at 4096 bytes, but filtering reads
-the entire accepted body up to the existing 64 KiB request limit.
+the entire accepted GitHub body up to the 25 MiB request limit.
 
 ## Optional automated notification triage
 

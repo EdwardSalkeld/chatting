@@ -37,7 +37,6 @@ type Filter struct {
 	ReleaseRepositories       []string
 	UnownedFailureAlertChatID string
 	DeliveryEnabled           bool
-	AssignTask                func(context.Context, contracts.TaskQueueMessage) (contracts.TaskQueueMessage, error)
 	InstructionsRepository    string
 	InstructionsStore         InstructionsStore
 }

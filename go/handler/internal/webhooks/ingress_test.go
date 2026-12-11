@@ -2,6 +2,7 @@ package webhooks
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -29,7 +30,7 @@ func TestAtomicReceiptAndPendingRestart(t *testing.T) {
 	body := `{"action":"created","repository":{"full_name":"o/r"},"sender":{"login":"alice"},"issue":{"number":1},"comment":{"id":99,"body":"@ExampleBot please inspect this"}}`
 	receive := func(delivery string, live bool) {
 		t.Helper()
-		f := &Filter{Store: store, Login: "ExampleBot", TrustedSenders: []string{"alice"}, DeliveryEnabled: live, AssignTask: store.AssignTask}
+		f := &Filter{Store: store, Login: "ExampleBot", TrustedSenders: []string{"alice"}, DeliveryEnabled: live}
 		request := httptest.NewRequest(http.MethodPost, GitHubPath, strings.NewReader(body))
 		request.Header.Set("X-Hub-Signature-256", signature([]byte("secret"), body))
 		request.Header.Set("X-GitHub-Event", "issue_comment")
@@ -75,6 +76,18 @@ func TestAtomicReceiptAndPendingRestart(t *testing.T) {
 	pending, err = store.PendingGitHub(ctx)
 	if err != nil || len(pending) != 0 {
 		t.Fatal("logging-only delivery queued work", err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var assignments int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM task_assignments").Scan(&assignments); err != nil {
+		t.Fatal(err)
+	}
+	if assignments != 0 {
+		t.Fatalf("receipt preview created %d task assignments", assignments)
 	}
 }
 
