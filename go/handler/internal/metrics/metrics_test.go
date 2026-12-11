@@ -9,6 +9,18 @@ import (
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/testutil"
 )
 
+func TestInvalidPayloadMetric(t *testing.T) {
+	r := New(time.Now(), nil)
+	r.RecordEgressResult("dropped", "invalid_payload")
+	snapshot := r.Snapshot()
+	if snapshot["dropped_invalid_payload_total"] != 1 {
+		t.Fatalf("snapshot: %#v", snapshot)
+	}
+	if !strings.Contains(RenderPrometheus(snapshot), "chatting_message_handler_egress_dropped_invalid_payload_total 1") {
+		t.Fatal("invalid payload metric missing")
+	}
+}
+
 func TestRecorderSnapshotAndPrometheusRendering(t *testing.T) {
 	now := testutil.MustTime(t, "2026-03-09T12:00:10Z")
 	recorder := New(testutil.MustTime(t, "2026-03-09T12:00:00Z"), func() time.Time { return now })
