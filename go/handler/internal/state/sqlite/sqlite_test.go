@@ -13,6 +13,39 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestCompletionEventAndTaskCommitTogether(t *testing.T) {
+	ctx := context.Background()
+	store := openTestStore(t)
+	task := testTaskMessage(t)
+	if err := store.RecordTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.db.Exec(`CREATE TRIGGER fail_completion BEFORE INSERT ON completed_task_ledger BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CompleteStagedEvent(ctx, task.TaskID, task.Envelope.ID, task.TraceID, "evt:completion"); err == nil {
+		t.Fatal("expected injected failure")
+	}
+	if found, err := store.HasDispatchedEventID(ctx, task.TaskID, "evt:completion"); err != nil || found {
+		t.Fatalf("event after rollback = %v, %v", found, err)
+	}
+	if taskRow, err := store.GetTask(ctx, task.TaskID); err != nil || taskRow == nil {
+		t.Fatalf("task after rollback = %v, %v", taskRow, err)
+	}
+	if _, err := store.db.Exec(`DROP TRIGGER fail_completion`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CompleteStagedEvent(ctx, task.TaskID, task.Envelope.ID, task.TraceID, "evt:completion"); err != nil {
+		t.Fatal(err)
+	}
+	if found, err := store.HasDispatchedEventID(ctx, task.TaskID, "evt:completion"); err != nil || !found {
+		t.Fatalf("event after commit = %v, %v", found, err)
+	}
+	if completed, err := store.IsTaskCompleted(ctx, task.TaskID, task.Envelope.ID); err != nil || !completed {
+		t.Fatalf("completed = %v, %v", completed, err)
+	}
+}
+
 func TestDedupeKeysAreScopedBySource(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
