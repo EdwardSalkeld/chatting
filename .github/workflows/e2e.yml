@@ -82,4 +82,5 @@ jobs:
           CHATTING_E2E_HANDLER_BINARY: ${{ runner.temp }}/chatting-e2e/chatting-handler
           CHATTING_IMAP_PASSWORD: dummy
           CHATTING_SMTP_PASSWORD: dummy
+          CHATTING_E2E_REQUIRE_SERVICES: '1'
         run: uv run python -m unittest tests.e2e.test_email_e2e -v

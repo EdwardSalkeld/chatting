@@ -15,6 +15,7 @@ from tests.e2e.exec_backend import use_exec_backend
 from tests.e2e.handler_command import message_handler_command
 from tests.e2e.servers import (
     is_port_open,
+    missing_service,
     require_bbmb_server,
     reserve_port,
     wait_for_port,
@@ -47,9 +48,9 @@ class EmailE2ETests(unittest.TestCase):
 
         # GreenMail IMAP (3143) and SMTP (3025) must be running
         if not is_port_open("127.0.0.1", 3143):
-            self.skipTest("GreenMail IMAP not available on 127.0.0.1:3143")
+            missing_service(self, "GreenMail IMAP not available on 127.0.0.1:3143")
         if not is_port_open("127.0.0.1", 3025):
-            self.skipTest("GreenMail SMTP not available on 127.0.0.1:3025")
+            missing_service(self, "GreenMail SMTP not available on 127.0.0.1:3025")
 
         repo_root = Path(__file__).resolve().parent.parent.parent
         fake_codex = str(repo_root / "tests" / "e2e" / "fake_codex.py")

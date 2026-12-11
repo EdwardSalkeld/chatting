@@ -9,6 +9,14 @@ import unittest
 from pathlib import Path
 
 BBMB_SERVER_ENV = "CHATTING_BBMB_SERVER_BIN"
+REQUIRE_SERVICES_ENV = "CHATTING_E2E_REQUIRE_SERVICES"
+
+
+def missing_service(test: unittest.TestCase, reason: str) -> None:
+    """Allow local skips, but make missing CI dependencies a failure."""
+    if os.environ.get(REQUIRE_SERVICES_ENV) == "1":
+        test.fail(reason)
+    test.skipTest(reason)
 
 
 def reserve_port() -> int:
@@ -36,8 +44,8 @@ def require_bbmb_server(test: unittest.TestCase) -> Path:
     """Return the BBMB server binary, or skip the test when it is unavailable."""
     raw = os.environ.get(BBMB_SERVER_ENV, "").strip()
     if not raw:
-        test.skipTest(f"{BBMB_SERVER_ENV} is not set")
+        missing_service(test, f"{BBMB_SERVER_ENV} is not set")
     server_bin = Path(raw)
     if not server_bin.is_file():
-        test.skipTest(f"bbmb server binary not found: {server_bin}")
+        missing_service(test, f"bbmb server binary not found: {server_bin}")
     return server_bin
