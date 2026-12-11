@@ -262,6 +262,8 @@ rejects unknown keys.
   heartbeat pong on `log` and internal completion events are the only exceptions. An allowed
   channel with no sender configured is logged at startup (`handler_egress_channels_unconfigured`)
   and sends to it are dropped with reason `channel_not_configured`.
+  Omitting the setting uses the default channel list; an explicitly empty list or an unknown
+  channel is rejected at startup. SMTP implicit SSL and STARTTLS cannot both be enabled.
 - `egress_http_port`: the loopback egress endpoint's port (default `9467`).
 - `egress_attachment_allowed_dirs`: the only directories an outbound attachment may come from.
   A symlink inside one that is absolute or leads outside it is refused.
