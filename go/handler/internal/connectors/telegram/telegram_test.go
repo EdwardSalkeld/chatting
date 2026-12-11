@@ -16,6 +16,26 @@ import (
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/testutil"
 )
 
+func TestHTTPTimeoutAllowsLongPollToFinish(t *testing.T) {
+	for _, tc := range []struct {
+		poll            int
+		requested, want time.Duration
+	}{
+		{20, 0, 30 * time.Second},
+		{40, 0, 50 * time.Second},
+		{40, 2 * time.Minute, 2 * time.Minute},
+	} {
+		connector, err := New(Config{BotToken: "token", PollTimeoutSeconds: tc.poll, RequestTimeout: tc.requested})
+		if err != nil {
+			t.Fatal(err)
+		}
+		client, ok := connector.client.(*http.Client)
+		if !ok || client.Timeout != tc.want {
+			t.Fatalf("poll=%d timeout=%v", tc.poll, client.Timeout)
+		}
+	}
+}
+
 func TestPollingFailuresBackOffWithoutExitingAndResetAfterRecovery(t *testing.T) {
 	now := time.Now()
 	calls := 0
