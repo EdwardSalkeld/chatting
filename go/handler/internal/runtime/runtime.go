@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"syscall"
 	"time"
@@ -115,15 +116,16 @@ func (runner *Runner) Run(ctx context.Context) error {
 			if isGracefulContextStop(ctx, err) {
 				return nil
 			}
-			return err
+			log.Printf("ingress loop failed; will retry: %v", err)
 		}
-		if err := runner.cleanupTelegramAttachments(ctx); err != nil {
-			if isGracefulContextStop(ctx, err) {
+		cleanupErr := runner.cleanupTelegramAttachments(ctx)
+		if cleanupErr != nil {
+			if isGracefulContextStop(ctx, cleanupErr) {
 				return nil
 			}
-			return err
+			log.Printf("telegram attachment cleanup failed; will retry: %v", cleanupErr)
 		}
-		if runner.metrics != nil {
+		if runner.metrics != nil && err == nil && cleanupErr == nil {
 			runner.metrics.RecordLoop(published, runner.now())
 		}
 		if runner.config.MaxLoops > 0 && loopCount >= runner.config.MaxLoops {
@@ -160,10 +162,15 @@ func (runner *Runner) PublishIngress(ctx context.Context) (int, error) {
 		return 0, nil
 	}
 	published := 0
+	var pollErrors []error
 	for _, connector := range runner.connectors {
 		envelopes, err := connector.Poll(ctx)
 		if err != nil {
-			return published, err
+			if isGracefulContextStop(ctx, err) {
+				return published, err
+			}
+			pollErrors = append(pollErrors, fmt.Errorf("connector %T: %w", connector, err))
+			continue
 		}
 		for _, envelope := range envelopes {
 			seen, err := runner.ingressState.Seen(ctx, envelope.Source, envelope.DedupeKey)
@@ -215,7 +222,7 @@ func (runner *Runner) PublishIngress(ctx context.Context) (int, error) {
 			published++
 		}
 	}
-	return published, nil
+	return published, errors.Join(pollErrors...)
 }
 
 func ackEnvelope(ctx context.Context, connector Connector, envelopeID string) error {

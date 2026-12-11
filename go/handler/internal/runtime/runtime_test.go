@@ -141,6 +141,72 @@ func TestPublishIngressAcksSeenEnvelopeFromAckingConnector(t *testing.T) {
 	}
 }
 
+type flakyPollConnector struct{ calls int }
+
+type flakyPublishBroker struct {
+	fakeBroker
+	calls int
+}
+
+func (broker *flakyPublishBroker) PublishJSON(ctx context.Context, queueName string, payload map[string]any) (string, error) {
+	broker.calls++
+	if broker.calls == 1 {
+		return "", errors.New("broker unavailable")
+	}
+	return broker.fakeBroker.PublishJSON(ctx, queueName, payload)
+}
+
+func (connector *flakyPollConnector) Poll(context.Context) ([]contracts.TaskEnvelope, error) {
+	connector.calls++
+	if connector.calls == 1 {
+		return nil, errors.New("mailbox unavailable")
+	}
+	return nil, nil
+}
+
+func TestRunRetriesFailedPollWithoutBlockingOtherConnectors(t *testing.T) {
+	broker := &fakeBroker{}
+	flaky := &flakyPollConnector{}
+	config := handlerconfig.Defaults()
+	config.MaxLoops = 2
+	heartbeatConnector := heartbeat.New(func() time.Time { return testutil.MustTime(t, "2026-03-09T12:00:00Z") })
+	runner, err := NewRunner(config, broker, newFakeIngressState(), []Connector{flaky, heartbeatConnector}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.sleep = func(context.Context, time.Duration) error { return nil }
+	if err := runner.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if flaky.calls != 2 || len(broker.published) == 0 {
+		t.Fatalf("polls=%d published=%d", flaky.calls, len(broker.published))
+	}
+}
+
+func TestRunRetriesFailedPublishWithoutAcknowledgingEarly(t *testing.T) {
+	broker := &flakyPublishBroker{}
+	envelope := heartbeat.BuildEnvelope(1, testutil.MustTime(t, "2026-03-09T12:00:00Z"))
+	connector := &fakeAckingConnector{envelopes: []contracts.TaskEnvelope{envelope}}
+	config := handlerconfig.Defaults()
+	config.MaxLoops = 2
+	runner, err := NewRunner(config, broker, newFakeIngressState(), []Connector{connector}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner.sleep = func(context.Context, time.Duration) error {
+		if len(connector.acked) != 0 {
+			t.Fatal("acknowledged before publish succeeded")
+		}
+		return nil
+	}
+	if err := runner.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if broker.calls != 2 || len(connector.acked) != 1 {
+		t.Fatalf("calls=%d acked=%v", broker.calls, connector.acked)
+	}
+}
+
 func TestRunReturnsWhenContextIsCancelledDuringConnectorPoll(t *testing.T) {
 	broker := &fakeBroker{}
 	config := handlerconfig.Defaults()
