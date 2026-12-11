@@ -397,6 +397,47 @@ class WorkerInboxTests(unittest.TestCase):
             [item.task_message.task_id for item in claimed], [followup.task_id]
         )
 
+    def test_followups_claimed_through_child_attach_to_root(self) -> None:
+        parent, child, later = (_telegram_task(n) for n in (1, 2, 3))
+        for task in (parent, child):
+            self.store.stage_inbox_task(task)
+        self.store.claim_next_inbox_task()
+        self.store.claim_conversation_followups(parent_task_id=parent.task_id)
+        self.store.stage_inbox_task(later)
+        claimed = self.store.claim_conversation_followups(parent_task_id=child.task_id)
+        self.assertEqual(
+            [item.task_message.task_id for item in claimed], [later.task_id]
+        )
+        self.assertEqual(claimed[0].parent_task_id, parent.task_id)
+        self.store.mark_inbox_reply_delivered(parent_task_id=child.task_id)
+        self.assertEqual(
+            self.store.get_inbox_task(task_id=later.task_id).state, "closing"
+        )
+        self.assertEqual(
+            len(self.store.finish_inbox_task(parent_task_id=parent.task_id)), 2
+        )
+
+    def test_recovery_releases_followup_attached_after_progress_reply(self) -> None:
+        parent, followup = (_telegram_task(n) for n in (1, 2))
+        self.store.stage_inbox_task(parent)
+        self.store.claim_next_inbox_task()
+        self.store.mark_inbox_reply_delivered(parent_task_id=parent.task_id)
+        self.store.stage_inbox_task(followup)
+        self.store.claim_conversation_followups(parent_task_id=parent.task_id)
+        self.store.recover_inbox_tasks()
+        self.assertEqual(
+            self.store.get_inbox_task(task_id=parent.task_id).state, "closing"
+        )
+        self.assertEqual(
+            self.store.get_inbox_task(task_id=followup.task_id).state, "pending"
+        )
+        self.assertEqual(
+            self.store.finish_inbox_task(parent_task_id=parent.task_id), []
+        )
+        self.assertEqual(
+            self.store.get_inbox_task(task_id=followup.task_id).state, "pending"
+        )
+
     def test_pending_task_with_a_delivered_reply_closes_without_execution(self) -> None:
         """A direct reply must not leave an unclaimed task available to replay."""
         store = self.store

@@ -899,9 +899,6 @@ class SQLiteStateStore:
                 SET state = 'pending', parent_task_id = NULL, updated_at = ?
                 WHERE state = 'attached'
                   AND parent_task_id NOT IN (SELECT task_id FROM supervised_tasks)
-                  AND parent_task_id NOT IN (
-                      SELECT task_id FROM worker_inbox WHERE state = 'closing'
-                  )
                 """,
                 (now,),
             )
@@ -917,11 +914,21 @@ class SQLiteStateStore:
         with self._transaction() as connection:
             connection.execute("BEGIN IMMEDIATE")
             parent = connection.execute(
-                "SELECT conversation_id, state FROM worker_inbox WHERE task_id = ?",
+                "SELECT conversation_id, state, parent_task_id FROM worker_inbox WHERE task_id = ?",
                 (parent_task_id,),
             ).fetchone()
             if parent is None or parent["state"] not in {"active", "attached"}:
                 return []
+            if parent["state"] == "attached":
+                # Follow-ups always belong to the running root, even when the
+                # reply that discovers them is scoped to an attached child.
+                root = connection.execute(
+                    "SELECT state FROM worker_inbox WHERE task_id = ?",
+                    (parent["parent_task_id"],),
+                ).fetchone()
+                if root is None or root["state"] != "active":
+                    return []
+                parent_task_id = parent["parent_task_id"]
             rows = connection.execute(
                 """
                 SELECT * FROM worker_inbox
