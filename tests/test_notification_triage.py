@@ -128,6 +128,152 @@ class NotificationTriageTests(unittest.TestCase):
         ):
             self.assertIsNone(from_environment(self.path))
 
+    def test_slow_triage_does_not_block_unrelated_intake(self):
+        from threading import Event, Thread
+        from unittest.mock import Mock
+        from app.broker import PickedMessage
+        from app.state import SQLiteStateStore
+        from app.worker.activity import WorkerActivityMonitor
+        from app.worker.inbox import InboxCollector
+
+        entered, release = Event(), Event()
+
+        def slow_forward(_task):
+            entered.set()
+            self.assertTrue(release.wait(3))
+            return True
+
+        first = task()
+        unrelated = _telegram_task(2, target="another-chat")
+        broker = Mock()
+        broker.pickup_json.side_effect = [
+            PickedMessage(guid="1", payload=first.to_dict()),
+            PickedMessage(guid="2", payload=unrelated.to_dict()),
+        ]
+        store = SQLiteStateStore(self.path + ".worker")
+        triage = Mock()
+        triage.forward.side_effect = slow_forward
+        collector = InboxCollector(
+            broker, store, WorkerActivityMonitor(store=store), 1, triage
+        )
+        self.assertTrue(collector.collect_once())
+        thread = Thread(target=collector.triage_once)
+        thread.start()
+        try:
+            self.assertTrue(entered.wait(3))
+            self.assertTrue(collector.collect_once())
+            claimed = store.claim_next_inbox_task()
+            self.assertEqual(claimed.task_message.task_id, unrelated.task_id)
+            self.assertEqual(broker.ack.call_count, 2)
+        finally:
+            release.set()
+            thread.join(3)
+        self.assertFalse(thread.is_alive())
+
+    def test_staged_triage_survives_collector_restart(self):
+        from unittest.mock import Mock
+        from app.broker import PickedMessage
+        from app.state import SQLiteStateStore
+        from app.worker.activity import WorkerActivityMonitor
+        from app.worker.inbox import InboxCollector
+
+        broker = Mock()
+        broker.pickup_json.return_value = PickedMessage(
+            guid="1", payload=task().to_dict()
+        )
+        store = SQLiteStateStore(self.path + ".worker")
+        collector = InboxCollector(
+            broker, store, WorkerActivityMonitor(store=store), 1, self.triage()
+        )
+        self.assertTrue(collector.collect_once())
+        restarted = InboxCollector(
+            broker, store, WorkerActivityMonitor(store=store), 1, self.triage()
+        )
+        self.assertTrue(restarted.triage_once())
+        self.assertEqual(len(store.list_replayable_egress_outbox_events()), 1)
+        self.assertFalse(restarted.triage_once())
+
+    def test_earlier_triage_blocks_later_same_item(self):
+        from unittest.mock import Mock
+        from app.broker import PickedMessage
+        from app.state import SQLiteStateStore
+        from app.worker.activity import WorkerActivityMonitor
+        from app.worker.inbox import InboxCollector
+
+        first, later = task(), _telegram_task(2)
+        broker = Mock()
+        broker.pickup_json.side_effect = [
+            PickedMessage(guid="1", payload=first.to_dict()),
+            PickedMessage(guid="2", payload=later.to_dict()),
+        ]
+        store = SQLiteStateStore(self.path + ".worker")
+        triage = Mock()
+        triage.forward.return_value = True
+        collector = InboxCollector(
+            broker, store, WorkerActivityMonitor(store=store), 1, triage
+        )
+        collector.collect_once()
+        collector.collect_once()
+        self.assertIsNone(store.claim_next_inbox_task())
+        collector.triage_once()
+        self.assertEqual(
+            store.claim_next_inbox_task().task_message.task_id, first.task_id
+        )
+
+    def test_triage_backlog_forwards_if_triage_is_disabled_on_restart(self):
+        from unittest.mock import Mock
+        from app.broker import PickedMessage
+        from app.state import SQLiteStateStore
+        from app.worker.activity import WorkerActivityMonitor
+        from app.worker.inbox import InboxCollector
+
+        broker = Mock()
+        broker.pickup_json.return_value = PickedMessage(
+            guid="1", payload=task().to_dict()
+        )
+        store = SQLiteStateStore(self.path + ".worker")
+        collector = InboxCollector(
+            broker, store, WorkerActivityMonitor(store=store), 1, self.triage()
+        )
+        self.assertTrue(collector.collect_once())
+        restarted = InboxCollector(
+            broker, store, WorkerActivityMonitor(store=store), 1, None
+        )
+        self.assertTrue(restarted.triage_once())
+        self.assertIsNotNone(store.claim_next_inbox_task())
+
+    def test_suppression_rolls_back_if_completion_cannot_be_queued(self):
+        import sqlite3
+        from unittest.mock import Mock
+        from app.broker import PickedMessage
+        from app.state import SQLiteStateStore
+        from app.worker.activity import WorkerActivityMonitor
+        from app.worker.inbox import InboxCollector
+
+        db_path = self.path + ".worker"
+        broker = Mock()
+        broker.pickup_json.return_value = PickedMessage(
+            guid="1", payload=task().to_dict()
+        )
+        store = SQLiteStateStore(db_path)
+        collector = InboxCollector(
+            broker, store, WorkerActivityMonitor(store=store), 1, self.triage()
+        )
+        collector.collect_once()
+        with sqlite3.connect(db_path) as connection:
+            connection.execute(
+                "CREATE TRIGGER fail_outbox BEFORE INSERT ON egress_outbox BEGIN SELECT RAISE(ABORT, 'injected'); END"
+            )
+        with self.assertRaises(sqlite3.IntegrityError):
+            collector.triage_once()
+        self.assertEqual(
+            store.get_inbox_task(task_id=task().task_id).state, "triage_pending"
+        )
+        with sqlite3.connect(db_path) as connection:
+            connection.execute("DROP TRIGGER fail_outbox")
+        self.assertTrue(collector.triage_once())
+        self.assertEqual(len(store.list_replayable_egress_outbox_events()), 1)
+
     def test_failed_ack_reuses_suppression_without_an_executor_task(self):
         from app.broker import PickedMessage
         from app.state import SQLiteStateStore
@@ -147,6 +293,7 @@ class NotificationTriageTests(unittest.TestCase):
         with self.assertRaises(OSError):
             collector.collect_once()
         self.assertTrue(collector.collect_once())
+        self.assertTrue(collector.triage_once())
         self.assertIsNone(store.claim_next_inbox_task())
         self.assertEqual(self.post.call_count, 1)
         self.assertEqual(len(store.list_replayable_egress_outbox_events()), 1)
@@ -168,6 +315,7 @@ class NotificationTriageTests(unittest.TestCase):
         monitor = WorkerActivityMonitor(store=store)
         collector = InboxCollector(broker, store, monitor, 1, self.triage())
         self.assertTrue(collector.collect_once())
+        self.assertTrue(collector.triage_once())
         self.assertIsNone(store.claim_next_inbox_task())
 
         with patch(

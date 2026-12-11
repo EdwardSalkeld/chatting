@@ -106,7 +106,7 @@ def tick(store, config: dict, handler_url: str, *, now: float | None = None) -> 
         ):
             return False
         if db.execute(
-            "SELECT 1 FROM worker_inbox WHERE state IN ('pending','active','closing','attached') LIMIT 1"
+            "SELECT 1 FROM worker_inbox WHERE state IN ('triage_pending','pending','active','closing','attached') LIMIT 1"
         ).fetchone():
             return False
         pending = db.execute(

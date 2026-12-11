@@ -377,9 +377,10 @@ Worker environment settings:
 
 The worker suppresses only a clear no (`noul <= 0.3`) to whether a notification adds information worth agent attention. Uncertainty, missing rules, failed fetches, malformed answers and provider errors forward. Missing credentials or rules repository also leave events on the normal forwarding path.
 The TypeSafe request uses the existing bounded transport with an eight-second
-request budget. Rules fetching also has bounded subprocess timeouts. Triage is
-serialized in the collector, so a slow assessment can delay later broker pickup;
-it never holds the handler webhook request or a worker database transaction.
+request budget. Rules fetching also has bounded subprocess timeouts. The collector
+durably stages candidate notifications before acknowledging them, and a separate
+thread assesses them without blocking unrelated broker pickup. Later tasks for
+the same work item wait for the earlier assessment.
 
 Comparison context is scoped to subject and comment ID: current version,
 previous observed version and last forwarded version. This does not compare
@@ -387,10 +388,11 @@ independent comments, fetch GitHub or infer relationships across work items.
 “Forwarded” means admitted for execution, not a claim that the agent posted a reply.
 
 `<worker-db-path>.notifications` stores decisions by task ID and the latest
-comparison bodies per comment. A replay after a failed ACK reuses the saved
-decision even if rules changed. Decisions and comparison state commit
-together before admission/ACK; the one collector stages a forwarded event before
-collecting the next. Missing/unavailable optional triage storage forwards events.
+comparison bodies per comment. A replay reuses the saved decision even if rules
+changed. Decisions and comparison state commit together; forwarding or queuing
+a suppressed completion then updates the worker inbox transactionally. Pending
+assessments survive restart, and disabling optional triage forwards the backlog.
+Missing/unavailable optional triage storage forwards events.
 `notification_triage` journal records include rule revision, supplied IDs, model,
 probability and compared event IDs, without message bodies or credentials.
 An ingress `keep` receipt may therefore have a later worker triage decision that
