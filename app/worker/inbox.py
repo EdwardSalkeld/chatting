@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import logging
+import json
 from dataclasses import dataclass, field
 from threading import Event, Thread
 
-from app.broker import BBMBQueueAdapter, TASK_QUEUE_NAME, TaskQueueMessage
+from app.broker import (
+    BBMBQueueAdapter,
+    InvalidPickedPayload,
+    TASK_QUEUE_NAME,
+    TaskQueueMessage,
+)
 from app.state import SQLiteStateStore
 from app.worker.activity import WorkerActivityMonitor
 from app.worker.notification_triage import NotificationTriage
@@ -41,14 +47,22 @@ class InboxCollector:
             self._thread.join(timeout=2.0)
 
     def collect_once(self) -> bool:
-        picked = self.broker.pickup_json(
-            TASK_QUEUE_NAME,
-            timeout_seconds=self.pickup_timeout_seconds,
-            wait_seconds=1,
-        )
+        try:
+            picked = self.broker.pickup_json(
+                TASK_QUEUE_NAME,
+                timeout_seconds=self.pickup_timeout_seconds,
+                wait_seconds=1,
+            )
+        except InvalidPickedPayload as error:
+            self._quarantine(error.guid, error.reason, error.content)
+            return True
         if picked is None:
             return False
-        task_message = TaskQueueMessage.from_dict(picked.payload)
+        try:
+            task_message = TaskQueueMessage.from_dict(picked.payload)
+        except ValueError, TypeError, KeyError:
+            self._quarantine(picked.guid, "invalid_task", json.dumps(picked.payload))
+            return True
         if (
             self.notification_triage is not None
             and not self.notification_triage.forward(task_message)
@@ -68,6 +82,11 @@ class InboxCollector:
         if inserted:
             self.activity_monitor.record_task_received(task_message=task_message)
         return True
+
+    def _quarantine(self, guid: str, reason: str, content: str) -> None:
+        self.store.quarantine_invalid_task(guid, reason, content)
+        LOGGER.error("worker_inbox_quarantined guid=%s reason=%s", guid, reason)
+        self.broker.ack(TASK_QUEUE_NAME, guid)
 
     def _run(self) -> None:
         while not self._stop.is_set():

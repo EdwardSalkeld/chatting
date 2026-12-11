@@ -1,12 +1,13 @@
 import tempfile
 import sqlite3
 import unittest
+from unittest.mock import patch
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app.broker import PickedMessage, TaskQueueMessage
+from app.broker import InvalidPickedPayload, PickedMessage, TaskQueueMessage
 from app.models import AttachmentRef, ReplyChannel, TaskEnvelope
 from app.state import SQLiteStateStore
 from app.worker.activity import WorkerActivityMonitor
@@ -246,6 +247,88 @@ class WorkerInboxTests(unittest.TestCase):
 
         self.assertTrue(collector.collect_once())
         self.assertEqual(broker.acks, [("chatting.tasks.v1", "guid-1")])
+
+    def test_invalid_broker_payload_is_quarantined_before_ack_and_deduplicated(self):
+        class InvalidBroker:
+            def __init__(self):
+                self.acks = []
+
+            def pickup_json(self, *_args, **_kwargs):
+                raise InvalidPickedPayload("bad-guid", "{broken", "invalid_json")
+
+            def ack(self, queue, guid):
+                with sqlite3.connect(store.db_path) as db:
+                    assert db.execute(
+                        "SELECT content FROM invalid_broker_tasks WHERE guid=?", (guid,)
+                    ).fetchone() == ("{broken",)
+                self.acks.append((queue, guid))
+
+        store = self.store
+        broker = InvalidBroker()
+        collector = InboxCollector(
+            broker=broker,
+            store=store,
+            activity_monitor=WorkerActivityMonitor(store=store),
+            pickup_timeout_seconds=20,
+        )
+        self.assertTrue(collector.collect_once())
+        self.assertTrue(collector.collect_once())
+        with sqlite3.connect(store.db_path) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM invalid_broker_tasks").fetchone()[0], 1
+            )
+        self.assertEqual(len(broker.acks), 2)
+
+    def test_schema_invalid_task_is_quarantined(self):
+        class InvalidBroker:
+            def pickup_json(self, *_args, **_kwargs):
+                return PickedMessage(guid="bad-shape", payload={"wrong": True})
+
+            def ack(self, _queue, guid):
+                self.acked = guid
+
+        broker = InvalidBroker()
+        collector = InboxCollector(
+            broker=broker,
+            store=self.store,
+            activity_monitor=WorkerActivityMonitor(store=self.store),
+            pickup_timeout_seconds=20,
+        )
+        self.assertTrue(collector.collect_once())
+        self.assertEqual(broker.acked, "bad-shape")
+        with sqlite3.connect(self.store.db_path) as db:
+            self.assertEqual(
+                db.execute(
+                    "SELECT reason FROM invalid_broker_tasks WHERE guid='bad-shape'"
+                ).fetchone(),
+                ("invalid_task",),
+            )
+
+    def test_quarantine_failure_keeps_broker_message_unacked(self):
+        class InvalidBroker:
+            acked = False
+
+            def pickup_json(self, *_args, **_kwargs):
+                raise InvalidPickedPayload("bad-guid", "{}", "object_required")
+
+            def ack(self, *_args):
+                self.acked = True
+
+        broker = InvalidBroker()
+        collector = InboxCollector(
+            broker=broker,
+            store=self.store,
+            activity_monitor=WorkerActivityMonitor(store=self.store),
+            pickup_timeout_seconds=20,
+        )
+        with patch.object(
+            self.store,
+            "quarantine_invalid_task",
+            side_effect=sqlite3.OperationalError("disk full"),
+        ):
+            with self.assertRaises(sqlite3.OperationalError):
+                collector.collect_once()
+        self.assertFalse(broker.acked)
 
     def test_claims_only_newer_turns_from_the_same_opaque_conversation(self) -> None:
         store = self.store

@@ -3,6 +3,7 @@
 from app.broker.bbmb_client import (
     BBMBQueueAdapter,
     BrokerOperationError,
+    InvalidPickedPayload,
     PickedMessage,
 )
 from app.broker.constants import (
@@ -17,6 +18,7 @@ from app.broker.messages import (
 __all__ = [
     "BBMBQueueAdapter",
     "BrokerOperationError",
+    "InvalidPickedPayload",
     "PickedMessage",
     "TASK_QUEUE_NAME",
     "EgressQueueMessage",

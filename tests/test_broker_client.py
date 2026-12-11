@@ -2,7 +2,11 @@ import json
 import unittest
 from dataclasses import dataclass
 
-from app.broker.bbmb_client import BBMBQueueAdapter, BrokerOperationError
+from app.broker.bbmb_client import (
+    BBMBQueueAdapter,
+    BrokerOperationError,
+    InvalidPickedPayload,
+)
 
 
 class QueueEmptyError(RuntimeError):
@@ -92,3 +96,25 @@ class BBMBQueueAdapterTests(unittest.TestCase):
 
         with self.assertRaises(BrokerOperationError):
             adapter.pickup_json("chatting.tasks.v1")
+
+    def test_invalid_pickups_keep_guid_and_content_without_logging_it(self):
+        for content, reason in [
+            ("{secret", "invalid_json"),
+            ('["secret"]', "object_required"),
+        ]:
+            client = _FakeBBMBClient("ignored")
+            client.queues["chatting.tasks.v1"] = [_FakePickupResult("guid-1", content)]
+            adapter = BBMBQueueAdapter(
+                address="localhost:9876", client_factory=lambda _: client
+            )
+            with self.assertRaises(InvalidPickedPayload) as caught:
+                adapter.pickup_json("chatting.tasks.v1")
+            self.assertEqual(
+                (
+                    caught.exception.guid,
+                    caught.exception.content,
+                    caught.exception.reason,
+                ),
+                ("guid-1", content, reason),
+            )
+            self.assertNotIn("secret", str(caught.exception))
