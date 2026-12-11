@@ -108,6 +108,8 @@ CREATE TABLE IF NOT EXISTS egress_outbox (
     updated_at TEXT NOT NULL,
     work_item_id TEXT
 );
+CREATE INDEX IF NOT EXISTS egress_outbox_pending_order
+    ON egress_outbox (publish_state, task_id, sequence, created_at);
 CREATE TABLE IF NOT EXISTS worker_activity_events (
     activity_id INTEGER PRIMARY KEY AUTOINCREMENT,
     occurred_at TEXT NOT NULL,
@@ -151,6 +153,10 @@ CREATE INDEX IF NOT EXISTS worker_inbox_conversation_state
     ON worker_inbox (conversation_id, state, staged_at);
 CREATE INDEX IF NOT EXISTS worker_inbox_work_item_state
     ON worker_inbox (work_item_id, state, staged_at);
+CREATE INDEX IF NOT EXISTS worker_inbox_state_staged
+    ON worker_inbox (state, staged_at, task_id);
+CREATE INDEX IF NOT EXISTS worker_inbox_parent_state
+    ON worker_inbox (parent_task_id, state, staged_at, task_id);
 CREATE TABLE IF NOT EXISTS worker_telegram_history (
     history_id INTEGER PRIMARY KEY AUTOINCREMENT,
     target TEXT NOT NULL,
