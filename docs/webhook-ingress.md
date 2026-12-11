@@ -239,8 +239,7 @@ the worker finds nothing to do. Semantic interpretation, review/comment grouping
 and deciding whether to act belong to the worker. The handler does not infer
 relationships from issue text or summarize reviews.
 
-The deployed configuration lives in Lab's
-`nixos/hosts/magpie/chatting-config.nix`; this PR does not enable delivery there.
+Delivery is configured separately by each deployment.
 
 ## Tag-to-watch filtering
 

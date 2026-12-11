@@ -31,7 +31,9 @@ nix fmt -- --check flake.nix nix/handler.nix nix/worker.nix nix/platform.nix
 CI currently builds on x86_64 Linux. The aarch64 outputs are available for native
 builders but are not cross-built by this CI job.
 
-BBMB and the executor CLI are separate runtime prerequisites. Host services,
+BBMB and the executor CLI are separate runtime prerequisites. The worker uses
+`git` for repository operations, and GitHub delivery and workflow lookup use
+the authenticated `gh` CLI. Host services,
 configuration, secrets, data paths and rollout procedures belong to the
 deployment, not these packages. See [operations](operations.md).
 
