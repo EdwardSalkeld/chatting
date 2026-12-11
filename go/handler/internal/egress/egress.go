@@ -196,6 +196,14 @@ func (engine *Engine) dropInvalidPayload(ctx context.Context, message contracts.
 		strings.TrimSpace(message.EventID) == "" || message.Sequence == nil || *message.Sequence < 0 {
 		return result, err
 	}
+	completed, err := engine.state.IsTaskCompleted(ctx, message.TaskID, message.EnvelopeID)
+	if err != nil {
+		return Result{}, err
+	}
+	if completed {
+		result.Metadata = map[string]any{"sequence_consumed": true}
+		return result, nil
+	}
 	task, err := engine.state.GetTask(ctx, message.TaskID)
 	if err != nil {
 		return Result{}, err
@@ -203,23 +211,23 @@ func (engine *Engine) dropInvalidPayload(ctx context.Context, message contracts.
 	if task == nil || task.EnvelopeID != message.EnvelopeID {
 		return result, nil
 	}
-	completed, err := engine.state.IsTaskCompleted(ctx, message.TaskID, message.EnvelopeID)
-	if err != nil || completed {
-		return result, err
-	}
+	tombstoneID := sha256.Sum256([]byte(fmt.Sprintf("%q:%q:%d:%q", message.TaskID, message.EnvelopeID, *message.Sequence, message.EventID)))
+	tombstoneEventID := fmt.Sprintf("invalid-egress-tombstone:%x", tombstoneID)
 	staged, err := engine.state.GetStagedEventBySequence(ctx, message.TaskID, *message.Sequence)
 	if err != nil {
 		return Result{}, err
 	}
 	if staged != nil {
 		// Never replace or mark an already-staged event as dispatched.
+		if staged.EventID == tombstoneEventID {
+			result.Metadata = map[string]any{"sequence_consumed": true}
+		}
 		return result, nil
 	}
 	// Store a valid, non-dispatchable tombstone: skipSequencedEvent records its
 	// ID as dispatched before staging it, so Flush only advances the cursor.
 	body := "Dropped invalid event"
-	tombstoneID := sha256.Sum256([]byte(fmt.Sprintf("%q:%q:%d:%q", message.TaskID, message.EnvelopeID, *message.Sequence, message.EventID)))
-	message.EventID = fmt.Sprintf("invalid-egress-tombstone:%x", tombstoneID)
+	message.EventID = tombstoneEventID
 	message.TraceID = "invalid-egress"
 	message.EventKind = "message"
 	message.EmittedAt = contracts.NewTimestamp(time.Now())
@@ -227,6 +235,7 @@ func (engine *Engine) dropInvalidPayload(ctx context.Context, message contracts.
 	if err := engine.skipSequencedEvent(ctx, message); err != nil {
 		return Result{}, err
 	}
+	result.Metadata = map[string]any{"sequence_consumed": true}
 	return result, nil
 }
 

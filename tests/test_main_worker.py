@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from unittest.mock import patch
@@ -44,6 +45,60 @@ def _completion_egress(event_id: str = "evt:task:1:0:completion") -> EgressQueue
 
 
 class ReplayEgressOutboxTests(unittest.TestCase):
+    def test_oversized_message_requires_consumed_sequence_confirmation(self) -> None:
+        for confirmation, remaining in ((True, 0), (False, 1)):
+            with (
+                self.subTest(confirmation=confirmation),
+                tempfile.TemporaryDirectory() as tmpdir,
+            ):
+                store = SQLiteStateStore(str(Path(tmpdir) / "worker.db"))
+                message = replace(
+                    _completion_egress(),
+                    event_kind="message",
+                    message=OutboundMessage(
+                        channel="telegram", target="chat", body="private content"
+                    ),
+                )
+                store.queue_egress_outbox_event(message)
+                metadata = {"sequence_consumed": True} if confirmation else {}
+                with patch(
+                    "app.worker.main.submit_egress",
+                    side_effect=[
+                        (413, {}),
+                        (422, {"reason": "invalid_payload", "metadata": metadata}),
+                    ],
+                ) as submit:
+                    _replay_egress_outbox(
+                        store=store,
+                        handler_egress_url="http://handler/egress",
+                        activity_monitor=_RecordingMonitor(),
+                    )
+                self.assertEqual(
+                    len(store.list_replayable_egress_outbox_events()), remaining
+                )
+                replacement = submit.call_args_list[1].args[1]
+                self.assertEqual(replacement["sequence"], message.sequence)
+                self.assertNotIn("private content", json.dumps(replacement))
+
+    def test_oversized_completion_uses_small_completion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = SQLiteStateStore(str(Path(tmpdir) / "worker.db"))
+            message = _completion_egress()
+            store.queue_egress_outbox_event(message)
+            with patch(
+                "app.worker.main.submit_egress",
+                side_effect=[(413, {}), (202, {"status": "staged"})],
+            ) as submit:
+                _replay_egress_outbox(
+                    store=store,
+                    handler_egress_url="http://handler/egress",
+                    activity_monitor=_RecordingMonitor(),
+                )
+            self.assertEqual(store.list_replayable_egress_outbox_events(), [])
+            self.assertEqual(
+                submit.call_args_list[1].args[1]["event_kind"], "completion"
+            )
+
     def _run(self, submit_return):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

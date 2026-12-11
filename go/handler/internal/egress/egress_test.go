@@ -445,6 +445,28 @@ func TestInvalidSequencedEventDoesNotStrandCompletion(t *testing.T) {
 	}
 }
 
+func TestInvalidSequenceReportsDurableConsumptionOnReplay(t *testing.T) {
+	ctx := context.Background()
+	task := testTaskMessage(t)
+	state := newFakeState()
+	state.addTask(task)
+	engine := newTestEngineWithState(t, state, &recordingDispatcher{}, nil)
+	invalid := testEgressMessage(t, task, intPtr(1), "evt:oversized", "message")
+	invalid.Message.Target = ""
+	for i := 0; i < 2; i++ {
+		result, err := engine.Handle(ctx, invalid)
+		if err != nil || result.Metadata["sequence_consumed"] != true {
+			t.Fatalf("attempt %d: %#v %v", i, result, err)
+		}
+	}
+	other := testEgressMessage(t, task, intPtr(1), "evt:other", "message")
+	other.Message.Target = ""
+	result, err := engine.Handle(ctx, other)
+	if err != nil || result.Metadata["sequence_consumed"] == true {
+		t.Fatalf("collision: %#v %v", result, err)
+	}
+}
+
 func TestInvalidEventCannotAdvanceAnotherEnvelope(t *testing.T) {
 	ctx := context.Background()
 	task := testTaskMessage(t)
