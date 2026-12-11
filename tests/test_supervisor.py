@@ -26,6 +26,48 @@ from tests.e2e.exec_backend import use_exec_backend
 from tests.test_worker_inbox import _telegram_task
 
 
+class FailedSupervisorIsolationTests(unittest.TestCase):
+    def test_failed_slot_remains_visible_while_idle_slot_starts(self) -> None:
+        pool = SupervisorPool.__new__(SupervisorPool)
+        pool.directory = Path("/unused")
+        pool.settings = {"db_path": "worker.db", "generation": "current"}
+        pool.slots = [1, 2]
+        pool.size = 2
+        pool.children = []
+        pool._reported_failed = set()
+        statuses = {
+            1: {
+                "slot": 1,
+                "db_path": "worker.db",
+                "generation": "current",
+                "state": "failed",
+                "task_id": "task:uncertain",
+                "error": "private",
+            },
+            2: {
+                "slot": 2,
+                "db_path": "worker.db",
+                "generation": "current",
+                "state": "idle",
+                "task_id": None,
+            },
+        }
+        calls = []
+
+        def fake_request(path, command, **_kwargs):
+            slot = int(path.stem.split("-")[1])
+            calls.append((slot, command))
+            return statuses[slot]
+
+        with mock.patch("app.worker.supervisor.request", side_effect=fake_request):
+            with self.assertLogs("app.worker.supervisor", level="ERROR") as logs:
+                pool.tick()
+            self.assertEqual(pool.status(1)["task_id"], "task:uncertain")
+        self.assertIn((2, "start"), calls)
+        self.assertNotIn((1, "start"), calls)
+        self.assertNotIn("private", "".join(logs.output))
+
+
 class SupervisorTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()

@@ -223,6 +223,7 @@ class SupervisorPool:
         ).hexdigest()
         self.settings = {**settings, "generation": generation}
         self.children: list[subprocess.Popen] = []
+        self._reported_failed: set[int] = set()
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         if (
             self.directory.stat().st_uid != os.getuid()
@@ -305,7 +306,13 @@ class SupervisorPool:
         if status["slot"] != slot or status["db_path"] != self.settings["db_path"]:
             raise SupervisorError("supervisor identity does not match manager")
         if status["state"] == "failed":
-            raise SupervisorError(f"supervisor {slot} failed: {status['error']}")
+            if slot not in self._reported_failed:
+                LOGGER.error(
+                    "supervisor_slot_failed slot=%s task_id=%s", slot, status["task_id"]
+                )
+                self._reported_failed.add(slot)
+        else:
+            self._reported_failed.discard(slot)
         return status
 
     def statuses(self) -> list[dict]:
