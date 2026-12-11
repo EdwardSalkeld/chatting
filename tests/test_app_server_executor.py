@@ -25,8 +25,12 @@ from tests.test_worker_inbox import _telegram_task
 
 class AppServerExecutorTests(unittest.TestCase):
     def setUp(self):
-        # Keep Unix socket paths short, even on CI with a long checkout path.
-        self.temporary = tempfile.TemporaryDirectory(prefix="chat-sessions-")
+        # macOS's default TMPDIR is long enough to exceed the Unix socket limit
+        # after the session ID is appended. /tmp is short and private directories
+        # are still created by TemporaryDirectory.
+        self.temporary = tempfile.TemporaryDirectory(
+            prefix="chat-sessions-", dir="/tmp" if sys.platform == "darwin" else None
+        )
         self.root = Path(self.temporary.name)
         self.log = self.root / "peer.jsonl"
         self.store = SQLiteStateStore(str(self.root / "worker.db"))
