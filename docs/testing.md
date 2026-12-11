@@ -4,7 +4,10 @@ Run `uv sync` once first.
 
 ```bash
 uv run pytest -n auto
-cd go/handler && go test ./...
+(cd go/handler && go test ./...)
+(cd go/handler && go vet ./...)
+(cd go/handler && gofmt -l .)
+nix fmt -- --check flake.nix nix/handler.nix nix/worker.nix nix/platform.nix
 uv run ruff check app tests
 uv run ruff format --check app tests
 uv run pyright app/
