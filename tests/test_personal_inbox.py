@@ -543,6 +543,33 @@ class PersonalInboxBrokerTests(unittest.TestCase):
 
 
 class CodexInvocationTests(unittest.TestCase):
+    def test_usage_storage_error_does_not_replace_model_result_or_failure(self):
+        def failed_sink(_record):
+            raise sqlite3.OperationalError("PRIVATE DATABASE DETAIL")
+
+        def fake_run(command, **_kwargs):
+            Path(command[command.index("--output-last-message") + 1]).write_text(
+                '{"ok":true}'
+            )
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        token = usage_sink.set(failed_sink)
+        try:
+            with self.assertLogs("app.personal_inbox", level="ERROR") as logs:
+                with patch("app.personal_inbox.subprocess.run", side_effect=fake_run):
+                    self.assertEqual(
+                        codex_structured("prompt", {}, {}, model="test"), {"ok": True}
+                    )
+                with patch(
+                    "app.personal_inbox.subprocess.run",
+                    side_effect=subprocess.TimeoutExpired("codex", 1),
+                ):
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        codex_structured("prompt", {}, {}, model="test")
+            self.assertNotIn("PRIVATE DATABASE DETAIL", "".join(logs.output))
+        finally:
+            usage_sink.reset(token)
+
     def test_usage_survives_failure_and_timeout_without_retaining_mail(self):
         counters = {"input_tokens": 101, "cached_input_tokens": 80, "output_tokens": 12}
         output = (
