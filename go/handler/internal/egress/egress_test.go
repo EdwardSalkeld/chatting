@@ -517,6 +517,38 @@ func TestSQLiteInvalidRawEventUnblocksStagedCompletion(t *testing.T) {
 	}
 }
 
+type failCompletionOnce struct {
+	*fakeState
+	failed bool
+}
+
+func (state *failCompletionOnce) MarkTaskCompleted(ctx context.Context, taskID, envelopeID, traceID string) error {
+	if !state.failed {
+		state.failed = true
+		return errors.New("temporary database failure")
+	}
+	return state.fakeState.MarkTaskCompleted(ctx, taskID, envelopeID, traceID)
+}
+
+func TestCompletionFailureLeavesSequenceRetryable(t *testing.T) {
+	ctx := context.Background()
+	task := testTaskMessage(t)
+	state := &failCompletionOnce{fakeState: newFakeState()}
+	state.addTask(task)
+	engine := newTestEngineWithState(t, state, &recordingDispatcher{}, nil)
+	completion := testEgressMessage(t, task, intPtr(0), "evt:completion", "completion")
+	if _, err := engine.Handle(ctx, completion); err == nil {
+		t.Fatal("expected failed completion")
+	}
+	if state.expected[task.TaskID] != 0 || state.dispatched[task.TaskID][completion.EventID] {
+		t.Fatal("failed completion advanced or marked event")
+	}
+	result, err := engine.Handle(ctx, completion)
+	if err != nil || result.Status != StatusCompleted || state.completed[task.TaskID] != task.Envelope.ID {
+		t.Fatalf("retry = %#v, %v", result, err)
+	}
+}
+
 func TestSQLiteBackedEngineClosesTaskAfterDisallowedSequenceZero(t *testing.T) {
 	ctx := context.Background()
 	store, err := sqlitestate.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
