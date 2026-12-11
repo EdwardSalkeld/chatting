@@ -362,6 +362,26 @@ class AppServerExecutor(CodexExecutor):
             return connect()
         except FileNotFoundError, ConnectionRefusedError:
             pass
+        # An idle owner closes its listener before its child process exits,
+        # but retains owner.lock while closing that process. Starting a new
+        # owner during that window makes it fail the nonblocking owner lock.
+        # Wait only before submitting a request: retrying after a disconnect
+        # could replay a turn whose outcome is unknown.
+        deadline = time.monotonic() + 10
+        with (directory / "owner.lock").open("a+") as owner:
+            while True:
+                try:
+                    fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    try:
+                        return connect()
+                    except FileNotFoundError, ConnectionRefusedError:
+                        if time.monotonic() >= deadline:
+                            raise RuntimeError("previous session owner did not stop")
+                        time.sleep(0.025)
+                else:
+                    fcntl.flock(owner, fcntl.LOCK_UN)
+                    break
         settings = directory / "settings.json"
         settings.write_text(
             json.dumps(
