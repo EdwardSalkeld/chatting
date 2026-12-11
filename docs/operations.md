@@ -198,6 +198,15 @@ Personal inbox database/cache retention and backups have separate policies.
 
 Run records, audit events and dead letters live in the worker database:
 
+Malformed task queue messages are persisted in the worker database's
+`invalid_broker_tasks` table before their broker leases are acknowledged. The
+`worker_inbox_quarantined` error log contains the broker GUID and reason. Inspect
+the row by GUID using a trusted SQLite client; the `content` column can contain
+private message data and is not written to the log. Quarantine does not create a
+task completion when the message cannot identify a valid task. Investigate the
+producer and any affected handler task before manually deleting or replaying a
+row. Quarantined rows are not automatically pruned.
+
 ```sh
 sqlite3 /path/to/worker.db "select run_id, result_status, created_at from run_records order by created_at desc limit 20;"
 sqlite3 /path/to/worker.db "select dead_letter_id, status, created_at from dead_letters where status = 'pending' order by created_at desc;"

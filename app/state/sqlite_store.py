@@ -91,6 +91,12 @@ CREATE TABLE IF NOT EXISTS dead_letters (
     schema_version TEXT NOT NULL,
     work_item_id TEXT
 );
+CREATE TABLE IF NOT EXISTS invalid_broker_tasks (
+    guid TEXT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS egress_outbox (
     event_id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL,
@@ -213,6 +219,20 @@ class SQLiteStateStore:
         connection = sqlite3.connect(self._db_path)
         connection.row_factory = sqlite3.Row
         return connection
+
+    def quarantine_invalid_task(self, guid: str, reason: str, content: str) -> None:
+        """Persist a poison message before acknowledging its broker lease."""
+        with self._transaction() as connection:
+            connection.execute(
+                "INSERT OR IGNORE INTO invalid_broker_tasks (guid, reason, content, created_at) VALUES (?, ?, ?, ?)",
+                (guid, reason, content, format_utc(datetime.now(timezone.utc))),
+            )
+            row = connection.execute(
+                "SELECT reason, content FROM invalid_broker_tasks WHERE guid = ?",
+                (guid,),
+            ).fetchone()
+            if row is None or (row["reason"], row["content"]) != (reason, content):
+                raise ValueError("conflicting quarantined broker task")
 
     def record_codex_quota(self, snapshot: dict, observed_at: float) -> None:
         with self._transaction() as connection:

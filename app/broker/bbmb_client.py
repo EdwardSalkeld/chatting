@@ -11,6 +11,16 @@ class BrokerOperationError(RuntimeError):
     """Raised when BBMB broker operations fail."""
 
 
+class InvalidPickedPayload(BrokerOperationError):
+    """A leased message whose content cannot be decoded as a JSON object."""
+
+    def __init__(self, guid: str, content: str, reason: str) -> None:
+        self.guid = guid
+        self.content = content
+        self.reason = reason
+        super().__init__(reason)
+
+
 @dataclass(frozen=True)
 class PickedMessage:
     """One message picked up from a BBMB queue."""
@@ -93,14 +103,12 @@ class BBMBQueueAdapter:
 
         try:
             payload = json.loads(result.content)
-        except Exception as error:  # noqa: BLE001
-            raise BrokerOperationError(
-                f"pickup_payload_invalid_json:{queue_name}:{error}"
+        except (ValueError, TypeError) as error:
+            raise InvalidPickedPayload(
+                result.guid, result.content, "invalid_json"
             ) from error
         if not isinstance(payload, dict):
-            raise BrokerOperationError(
-                f"pickup_payload_invalid_type:{queue_name}:object_required"
-            )
+            raise InvalidPickedPayload(result.guid, result.content, "object_required")
         return PickedMessage(guid=result.guid, payload=payload)
 
     def ack(self, queue_name: str, guid: str) -> None:
