@@ -537,6 +537,55 @@ def _deliver_egress_event(
     for the next replay.
     """
     status_code, response = submit_egress(handler_egress_url, egress_message.to_dict())
+    if status_code == 413:
+        # The handler cannot inspect the sequence inside an oversized body.
+        # Submit a small replacement so it can durably consume that slot.
+        replacement = egress_message.to_dict()
+        replacement["message"] = {
+            "channel": "log",
+            "target": "completion" if egress_message.event_kind == "completion" else "",
+            "body": "Oversized egress payload omitted",
+        }
+        replacement_status, replacement_response = submit_egress(
+            handler_egress_url, replacement
+        )
+        metadata = (
+            replacement_response.get("metadata")
+            if isinstance(replacement_response, dict)
+            else None
+        )
+        accepted = (
+            egress_message.event_kind == "completion"
+            and (
+                replacement_status in (200, 202)
+                or (
+                    replacement_status == 422
+                    and replacement_response.get("reason") == "completed_task"
+                )
+            )
+        ) or (
+            egress_message.event_kind != "completion"
+            and replacement_status == 422
+            and isinstance(metadata, dict)
+            and metadata.get("sequence_consumed") is True
+        )
+        if accepted:
+            LOGGER.error(
+                "worker_egress_oversized task_id=%s event_id=%s",
+                egress_message.task_id,
+                egress_message.event_id,
+            )
+            store.mark_egress_outbox_event_acked(event_id=egress_message.event_id)
+            return False
+        # Older handlers cannot confirm that a rejected sequence was consumed.
+        # Keep the original row until a compatible handler can settle it.
+        LOGGER.warning(
+            "worker_egress_oversized_deferred task_id=%s event_id=%s http_status=%s",
+            egress_message.task_id,
+            egress_message.event_id,
+            replacement_status,
+        )
+        return False
     reason = str(response.get("reason", "")) if isinstance(response, dict) else ""
 
     if status_code in (200, 202):
