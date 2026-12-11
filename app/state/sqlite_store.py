@@ -367,7 +367,11 @@ class SQLiteStateStore:
             token_usage.initialize(connection)
 
     def stage_inbox_task(
-        self, task_message: TaskQueueMessage, *, broker_guid: str | None = None
+        self,
+        task_message: TaskQueueMessage,
+        *,
+        broker_guid: str | None = None,
+        needs_triage: bool = False,
     ) -> bool:
         """Durably stage a broker task before its BBMB message is acknowledged."""
         route_type, route_key = _conversation_route(task_message)
@@ -402,13 +406,14 @@ class SQLiteStateStore:
                 INSERT OR IGNORE INTO worker_inbox (
                     task_id, conversation_id, task_payload_json, broker_guid,
                     state, parent_task_id, staged_at, updated_at, reply_delivered_at
-                ) VALUES (?, ?, ?, ?, 'pending', NULL, ?, ?, NULL)
+                ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, NULL)
                 """,
                 (
                     task_message.task_id,
                     conversation_id,
                     json.dumps(task_message.to_dict(), sort_keys=True),
                     broker_guid,
+                    "triage_pending" if needs_triage else "pending",
                     now,
                     now,
                 ),
@@ -426,6 +431,54 @@ class SQLiteStateStore:
                 )
             self._record_telegram_inbound(connection, task_message, created_at=now)
         return cursor.rowcount > 0
+
+    def next_triage_task(self) -> TaskQueueMessage | None:
+        """Return the oldest durable notification awaiting optional triage."""
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT task_payload_json FROM worker_inbox WHERE state = 'triage_pending' ORDER BY staged_at, task_id LIMIT 1"
+            ).fetchone()
+        return TaskQueueMessage.from_dict(json.loads(row[0])) if row else None
+
+    def resolve_triage(
+        self,
+        task_message: TaskQueueMessage,
+        *,
+        forward: bool,
+        completions: list[EgressQueueMessage],
+    ) -> bool:
+        """Atomically release a notification or queue its suppressed completion."""
+        now = format_utc(datetime.now(timezone.utc))
+        with self._transaction() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT state FROM worker_inbox WHERE task_id = ?",
+                (task_message.task_id,),
+            ).fetchone()
+            if row is None or row["state"] != "triage_pending":
+                return False
+            if not forward:
+                for message in completions:
+                    connection.execute(
+                        """INSERT OR IGNORE INTO egress_outbox
+                        (event_id, task_id, sequence, event_kind, payload_json, publish_state, created_at, updated_at, work_item_id)
+                        VALUES (?, ?, ?, ?, ?, 'pending_publish', ?, ?, (SELECT work_item_id FROM work_item_events WHERE task_id = ?))""",
+                        (
+                            message.event_id,
+                            message.task_id,
+                            message.sequence,
+                            message.event_kind,
+                            json.dumps(message.to_dict(), sort_keys=True),
+                            now,
+                            now,
+                            message.task_id,
+                        ),
+                    )
+            connection.execute(
+                "UPDATE worker_inbox SET state = ?, updated_at = ? WHERE task_id = ? AND state = 'triage_pending'",
+                ("pending" if forward else "completed", now, task_message.task_id),
+            )
+            return True
 
     def get_work_assignment(self, *, task_id: str) -> work_items.WorkAssignment | None:
         with closing(self._connect()) as connection:
@@ -797,7 +850,7 @@ class SQLiteStateStore:
                                              WHERE mode.conversation_id = candidate.conversation_id
                                                AND mode.backend = 'app-server')))
                         AND earlier.parent_task_id IS NULL
-                        AND earlier.state IN ('pending', 'active', 'closing', 'quota_interrupted')
+                        AND earlier.state IN ('triage_pending', 'pending', 'active', 'closing', 'quota_interrupted')
                         AND (earlier.staged_at < candidate.staged_at
                              OR (earlier.staged_at = candidate.staged_at
                                  AND earlier.task_id < candidate.task_id))
@@ -835,7 +888,7 @@ class SQLiteStateStore:
                 """
                 SELECT state, lease_owner, COUNT(*) AS count,
                        MIN(staged_at) AS oldest FROM worker_inbox
-                WHERE state IN ('pending', 'active', 'closing', 'quota_interrupted')
+                WHERE state IN ('triage_pending', 'pending', 'active', 'closing', 'quota_interrupted')
                   AND parent_task_id IS NULL
                 GROUP BY state, lease_owner IS NOT NULL
                 """
@@ -997,7 +1050,7 @@ class SQLiteStateStore:
                 """
                 UPDATE worker_inbox
                 SET reply_delivered_at = ?, updated_at = ?
-                WHERE task_id = ? AND state IN ('pending', 'active', 'attached')
+                WHERE task_id = ? AND state IN ('triage_pending', 'pending', 'active', 'attached')
                 """,
                 (now, now, parent_task_id),
             )
@@ -1018,11 +1071,14 @@ class SQLiteStateStore:
                     """,
                     (bundle_parent_task_id,),
                 ).fetchone()
-                if replied_task is not None and replied_task["state"] == "pending":
+                if replied_task is not None and replied_task["state"] in {
+                    "triage_pending",
+                    "pending",
+                }:
                     connection.execute(
                         """
                         UPDATE worker_inbox SET state = 'closing', updated_at = ?
-                        WHERE task_id = ? AND state = 'pending'
+                        WHERE task_id = ? AND state IN ('triage_pending', 'pending')
                         """,
                         (now, parent_task_id),
                     )
@@ -1182,9 +1238,9 @@ class SQLiteStateStore:
                    ) AS runs ON runs.work_item_id = item.work_item_id
                    LEFT JOIN (
                        SELECT work_item_id,
-                              SUM(CASE WHEN state IN ('pending', 'attached', 'quota_interrupted') THEN 1 ELSE 0 END) AS queued,
+                              SUM(CASE WHEN state IN ('triage_pending', 'pending', 'attached', 'quota_interrupted') THEN 1 ELSE 0 END) AS queued,
                               SUM(CASE WHEN state IN ('active', 'closing') THEN 1 ELSE 0 END) AS running,
-                              MIN(CASE WHEN state IN ('pending', 'attached', 'quota_interrupted') THEN staged_at END) AS oldest_queued_at
+                              MIN(CASE WHEN state IN ('triage_pending', 'pending', 'attached', 'quota_interrupted') THEN staged_at END) AS oldest_queued_at
                        FROM worker_inbox GROUP BY work_item_id
                    ) AS queue ON queue.work_item_id = item.work_item_id
                    ORDER BY COALESCE(runs.last_run_at, item.created_at) DESC"""
