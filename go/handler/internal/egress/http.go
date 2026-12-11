@@ -2,6 +2,7 @@ package egress
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 
@@ -36,6 +37,11 @@ func RegisterHTTPRoutes(mux *http.ServeMux, engine *Engine, onResult func(Result
 		}
 		raw, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, maxEgressBodyBytes))
 		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				writeSubmitJSON(writer, http.StatusRequestEntityTooLarge, submitResponse{Status: "dropped", Reason: "egress_payload_too_large"})
+				return
+			}
 			writeSubmitJSON(writer, http.StatusBadRequest, submitResponse{Status: "error", Reason: "read body: " + err.Error()})
 			return
 		}

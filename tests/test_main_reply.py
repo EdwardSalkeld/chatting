@@ -384,6 +384,18 @@ class MainReplyCliTests(unittest.TestCase):
         )
         self.assertEqual(activity, [])
 
+    def test_oversized_direct_reply_is_permanently_rejected(self) -> None:
+        submit = _FakeSubmit(
+            status=413,
+            response={"status": "dropped", "reason": "egress_payload_too_large"},
+        )
+        exit_code, _, stderr = _run(
+            self.dir, {**TELEGRAM_SPEC, "message": "large"}, submit
+        )
+        self.assertEqual(exit_code, EXIT_DROPPED)
+        self.assertEqual(json.loads(stderr)["reason"], "egress_payload_too_large")
+        self.assertNotIn("retry_event_id", json.loads(stderr))
+
     def test_handler_transport_failure_after_send_is_transient(self) -> None:
         with egress_server("close_mid_body") as (url, received):
             exit_code, _, stderr = _run(

@@ -348,7 +348,7 @@ def main() -> int:
         )
         # On a timeout the handler may still be reading. Aged temporary files
         # are removed by the deployment's staging directory cleanup policy.
-        if staged_path is not None and status_code in (200, 202, 422):
+        if staged_path is not None and status_code in (200, 202, 413, 422):
             staged_path.unlink(missing_ok=True)
         result_status = (
             str(response.get("status", "")) if isinstance(response, dict) else ""
@@ -360,7 +360,7 @@ def main() -> int:
         )
         all_delivered = all_delivered and delivered
         has_transient_failure = has_transient_failure or (
-            not delivered and status_code != 422
+            not delivered and status_code not in (413, 422)
         )
 
         response_metadata = (
