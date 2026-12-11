@@ -9,6 +9,10 @@ development and CI environment. The Go handler is compiled separately
 from `go/handler`. Run a compatible handler and worker together with a BBMB
 broker and configuration files supplied to each process.
 
+Set `db_path` to persistent storage in production. If omitted, the worker uses
+`chatting-worker-state.db` in the system temporary directory; executor helper
+commands receive the worker's resolved path so they use that same database.
+
 Keep the worker and executor helper commands on the intended Python runtime.
 Runtime changes replace idle supervisors; busy supervisors finish their
 current task before replacement. Verify the worker and supervisor runtimes
