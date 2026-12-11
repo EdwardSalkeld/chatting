@@ -181,6 +181,9 @@ func Load(raw []byte) (Config, error) {
 	if config.GitHubWebhookDeliveryEnabled && config.GitHubWebhookLogin == "" {
 		return Config{}, errors.New("github_webhook_login is required when github_webhook_delivery_enabled is true")
 	}
+	if config.SMTPStartTLS && config.SMTPUseSSL {
+		return Config{}, errors.New("smtp_starttls and smtp_use_ssl cannot both be true")
+	}
 	if config.IMAPHost != "" {
 		if config.IMAPUsername == "" {
 			return Config{}, errors.New("imap_username is required when imap_host is set")
@@ -353,7 +356,14 @@ func decodeAllowedEgressChannels(raw json.RawMessage, name string) ([]string, er
 		return nil, err
 	}
 	if len(values) == 0 {
-		return Defaults().AllowedEgressChannels, nil
+		return nil, fmt.Errorf("config %s must not be empty; omit it to use defaults", name)
+	}
+	for _, value := range values {
+		switch value {
+		case "email", "telegram", "telegram_reaction", "github", "log", "drop":
+		default:
+			return nil, fmt.Errorf("config %s contains unsupported channel %q", name, value)
+		}
 	}
 	return values, nil
 }
