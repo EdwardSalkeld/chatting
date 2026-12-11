@@ -242,6 +242,38 @@ class NotificationTriageTests(unittest.TestCase):
         self.assertTrue(restarted.triage_once())
         self.assertIsNotNone(store.claim_next_inbox_task())
 
+    def test_suppression_rolls_back_if_completion_cannot_be_queued(self):
+        import sqlite3
+        from unittest.mock import Mock
+        from app.broker import PickedMessage
+        from app.state import SQLiteStateStore
+        from app.worker.activity import WorkerActivityMonitor
+        from app.worker.inbox import InboxCollector
+
+        db_path = self.path + ".worker"
+        broker = Mock()
+        broker.pickup_json.return_value = PickedMessage(
+            guid="1", payload=task().to_dict()
+        )
+        store = SQLiteStateStore(db_path)
+        collector = InboxCollector(
+            broker, store, WorkerActivityMonitor(store=store), 1, self.triage()
+        )
+        collector.collect_once()
+        with sqlite3.connect(db_path) as connection:
+            connection.execute(
+                "CREATE TRIGGER fail_outbox BEFORE INSERT ON egress_outbox BEGIN SELECT RAISE(ABORT, 'injected'); END"
+            )
+        with self.assertRaises(sqlite3.IntegrityError):
+            collector.triage_once()
+        self.assertEqual(
+            store.get_inbox_task(task_id=task().task_id).state, "triage_pending"
+        )
+        with sqlite3.connect(db_path) as connection:
+            connection.execute("DROP TRIGGER fail_outbox")
+        self.assertTrue(collector.triage_once())
+        self.assertEqual(len(store.list_replayable_egress_outbox_events()), 1)
+
     def test_failed_ack_reuses_suppression_without_an_executor_task(self):
         from app.broker import PickedMessage
         from app.state import SQLiteStateStore

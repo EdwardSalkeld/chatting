@@ -448,6 +448,8 @@ class SQLiteStateStore:
         completions: list[EgressQueueMessage],
     ) -> bool:
         """Atomically release a notification or queue its suppressed completion."""
+        if not forward and not completions:
+            raise ValueError("suppressed triage requires a completion event")
         now = format_utc(datetime.now(timezone.utc))
         with self._transaction() as connection:
             connection.execute("BEGIN IMMEDIATE")
