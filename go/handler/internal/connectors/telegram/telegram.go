@@ -75,8 +75,15 @@ func New(config Config) (*Connector, error) {
 	if config.PollTimeoutSeconds <= 0 {
 		config.PollTimeoutSeconds = 20
 	}
+	if int64(config.PollTimeoutSeconds) > math.MaxInt64/int64(time.Second)-10 {
+		return nil, errors.New("telegram poll timeout is too large")
+	}
 	if config.RequestTimeout <= 0 {
 		config.RequestTimeout = 30 * time.Second
+	}
+	// Leave time for transport overhead after Telegram's long poll expires.
+	if minimum := time.Duration(config.PollTimeoutSeconds)*time.Second + 10*time.Second; config.RequestTimeout < minimum {
+		config.RequestTimeout = minimum
 	}
 	client := config.HTTPClient
 	if client == nil {
