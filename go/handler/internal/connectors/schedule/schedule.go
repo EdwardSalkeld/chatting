@@ -99,8 +99,8 @@ func (connector *Connector) Poll(ctx context.Context) ([]contracts.TaskEnvelope,
 			// A newly active schedule initialises its next run from now.
 			state = &scheduleState{cron: job.Cron, nextRunAt: initialNextRunAt(job, now)}
 			connector.states[entry.ScheduleID] = state
-		case state.cron != job.Cron:
-			// A changed cron expression recomputes the next run from now.
+		case state.cron != job.Cron || state.job.TimezoneName != job.TimezoneName:
+			// Timing changes recompute the next run from now.
 			state.cron = job.Cron
 			state.nextRunAt = initialNextRunAt(job, now)
 		}
@@ -159,6 +159,9 @@ func prepareJob(job Job) (Job, error) {
 	}
 	if strings.TrimSpace(job.Content) == "" {
 		return Job{}, errors.New("content is required")
+	}
+	if (strings.TrimSpace(job.ReplyChannelType) == "") != (strings.TrimSpace(job.ReplyChannelTarget) == "") {
+		return Job{}, errors.New("reply channel type and target must be supplied together")
 	}
 	if err := contracts.ValidateContextRefs(job.ContextRefs); err != nil {
 		return Job{}, err
