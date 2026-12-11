@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import signal
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -160,6 +161,34 @@ class AppServerExecutorTests(unittest.TestCase):
         other = other.for_workspace(work_item_id="item_b")
         self.assertEqual(other.execute(_telegram_task(4).envelope).errors, [])
         self.assertNotEqual(self.calls("turn/start")[-1]["params"]["threadId"], thread)
+
+    def test_idle_handover_waits_for_old_owner_before_starting_new_one(self):
+        self.assertEqual(self.executor.execute(_telegram_task(701).envelope).errors, [])
+        self.wait_for_idle_owners()
+        owner = next(self.root.glob("sessions/*/owner.lock"))
+        # Reproduce the interval after the listener closes but before the
+        # previous owner has finished shutting down and released its lock.
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-u",
+                "-c",
+                "import fcntl,sys,time; f=open(sys.argv[1],'a+'); "
+                "fcntl.flock(f,fcntl.LOCK_EX); print('locked',flush=True); time.sleep(0.75)",
+                str(owner),
+            ],
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "locked")
+            result = self.executor.execute(_telegram_task(702).envelope)
+            self.assertEqual(result.errors, [])
+            self.assertEqual(len(self.calls("turn/start")), 2)
+            self.assertEqual(len(self.calls("thread/resume")), 1)
+        finally:
+            holder.wait(timeout=5)
+            holder.stdout.close()
 
     def test_failed_interrupted_protocol_and_timeout_turns_are_errors_without_replay(
         self,
