@@ -184,6 +184,18 @@ func Load(raw []byte) (Config, error) {
 	if config.SMTPStartTLS && config.SMTPUseSSL {
 		return Config{}, errors.New("smtp_starttls and smtp_use_ssl cannot both be true")
 	}
+	if config.TelegramWorkspaceForumChatID != "" {
+		allowed := false
+		for _, id := range config.TelegramAllowedChatIDs {
+			if id == config.TelegramWorkspaceForumChatID {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return Config{}, errors.New("telegram_workspace_forum_chat_id must be included in telegram_allowed_chat_ids")
+		}
+	}
 	if config.IMAPHost != "" {
 		if config.IMAPUsername == "" {
 			return Config{}, errors.New("imap_username is required when imap_host is set")

@@ -126,6 +126,13 @@ func TestLoadIgnoresAndReportsUnknownKeys(t *testing.T) {
 	}
 }
 
+func TestLoadAcceptsAllowedWorkspaceForum(t *testing.T) {
+	config, err := Load([]byte(`{"telegram_workspace_forum_chat_id":"-1001","telegram_allowed_chat_ids":["-1001"]}`))
+	if err != nil || config.TelegramWorkspaceForumChatID != "-1001" {
+		t.Fatalf("config=%#v err=%v", config, err)
+	}
+}
+
 func TestLoadRejectsInvalidValues(t *testing.T) {
 	tests := []struct {
 		raw     string
@@ -145,6 +152,7 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{`{"allowed_egress_channels": []}`, "config allowed_egress_channels must not be empty"},
 		{`{"allowed_egress_channels": ["telegrm"]}`, "unsupported channel"},
 		{`{"smtp_starttls": true, "smtp_use_ssl": true}`, "smtp_starttls and smtp_use_ssl cannot both be true"},
+		{`{"telegram_workspace_forum_chat_id": "-1001", "telegram_allowed_chat_ids": ["-1002"]}`, "telegram_workspace_forum_chat_id must be included"},
 		{`{"imap_host": "imap.example.com"}`, "imap_username is required when imap_host is set"},
 		{`{"smtp_host": "smtp.example.com"}`, "smtp_from or smtp_username is required when smtp_host is set"},
 		{`{"smtp_starttls": "yes"}`, "config smtp_starttls must be a boolean"},

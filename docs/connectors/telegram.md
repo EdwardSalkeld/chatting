@@ -16,7 +16,7 @@ Long-poll Telegram Bot API `getUpdates` and normalize DM/group `message` updates
 - `telegram_allowed_chat_ids` (optional list)
 - `telegram_allowed_channel_ids` (optional list, required to ingest `channel_post`)
 - `telegram_context_refs` (optional list; falls back to `context_refs`)
-- `telegram_workspace_forum_chat_id` (optional): default allowed forum group for new workspace topics
+- `telegram_workspace_forum_chat_id` (optional): default forum group for new workspace topics; it must appear in `telegram_allowed_chat_ids` or configuration loading fails
 
 ## Output mapping
 
