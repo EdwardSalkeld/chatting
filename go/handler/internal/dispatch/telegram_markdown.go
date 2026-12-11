@@ -19,6 +19,11 @@ func renderTelegramMarkdown(markdown string) string {
 	source := []byte(strings.ReplaceAll(markdown, "\r\n", "\n"))
 	document := goldmark.DefaultParser().Parse(text.NewReader(source))
 	var out strings.Builder
+	ensureNewline := func() {
+		if out.Len() > 0 && !strings.HasSuffix(out.String(), "\n") {
+			out.WriteByte('\n')
+		}
+	}
 	var render func(ast.Node)
 	children := func(n ast.Node) {
 		for child := n.FirstChild(); child != nil; child = child.NextSibling() {
@@ -118,6 +123,13 @@ func renderTelegramMarkdown(markdown string) string {
 			out.WriteString("</b>\n\n")
 		case *ast.ListItem:
 			list := n.Parent().(*ast.List)
+			depth := 0
+			for parent := list.Parent(); parent != nil; parent = parent.Parent() {
+				if _, ok := parent.(*ast.ListItem); ok {
+					depth++
+				}
+			}
+			out.WriteString(strings.Repeat("  ", depth))
 			if list.IsOrdered() {
 				index := list.Start
 				for prev := n.PreviousSibling(); prev != nil; prev = prev.PreviousSibling() {
@@ -127,14 +139,21 @@ func renderTelegramMarkdown(markdown string) string {
 			} else {
 				out.WriteString("• ")
 			}
-			children(n)
-			out.WriteByte('\n')
+			for child := n.FirstChild(); child != nil; child = child.NextSibling() {
+				if _, nested := child.(*ast.List); nested {
+					ensureNewline()
+				}
+				render(child)
+			}
+			ensureNewline()
 		case *ast.Paragraph:
 			children(n)
 			out.WriteString("\n\n")
 		case *ast.List:
 			children(n)
-			out.WriteByte('\n')
+			if _, nested := n.Parent().(*ast.ListItem); !nested {
+				out.WriteByte('\n')
+			}
 		case *ast.ThematicBreak:
 			out.WriteString("———\n\n")
 		default:
