@@ -24,8 +24,8 @@ deduplication: do not sum it. Sum the per-response columns instead.
 After deployment, replay the last week of retained logs once:
 
 ```sh
-python3 -P -m app.main_token_usage backfill --db /var/lib/worker/chatting-worker.db --days 7
-python3 -P -m app.main_token_usage export --db /var/lib/worker/chatting-worker.db --days 7 > usage.jsonl
+chatting-token-usage backfill --db /var/lib/worker/chatting-worker.db --days 7
+chatting-token-usage export --db /var/lib/worker/chatting-worker.db --days 7 > usage.jsonl
 ```
 
 Backfill defaults to seven days and accepts at most fourteen. It uses small

@@ -62,14 +62,14 @@ To remove historical duplicate transcript fields, while retaining all other
 audit metadata and the activity transcript:
 
 ```sh
-python3 -m app.main_db_maintenance strip-audit-transcripts --db /path/to/worker.db
+chatting-db-maintenance strip-audit-transcripts --db /path/to/worker.db
 ```
 
 To delete run records, audit events and activity events older than a configurable
 number of days (default 14):
 
 ```sh
-python3 -m app.main_db_maintenance prune-worker --db /path/to/worker.db --retention-days 14
+chatting-db-maintenance prune-worker --db /path/to/worker.db --retention-days 14
 ```
 
 The cutoff is calculated in UTC when the command starts; rows exactly at the

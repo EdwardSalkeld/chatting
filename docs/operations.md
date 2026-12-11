@@ -14,6 +14,12 @@ Runtime changes replace idle supervisors; busy supervisors finish their
 current task before replacement. Verify the worker and supervisor runtimes
 after they drain.
 
+The Nix worker package also supplies `chatting-work-items`,
+`chatting-token-usage`, and `chatting-db-maintenance` for operators. These
+commands use the packaged application regardless of the working directory.
+Executor-facing `python3 -P -m app...` commands use the path injected by the
+worker and do not require the operator wrappers.
+
 ## Services
 
 | Process | Start command | Default listeners |
@@ -21,7 +27,7 @@ after they drain.
 | Broker | `bbmb-server` (provided separately) | Configured in the broker; match the app's `bbmb_address` |
 | Handler | `chatting-handler --config /path/to/handler.json` | `127.0.0.1:9464` metrics/admin, `127.0.0.1:9467` egress, `127.0.0.1:9468` webhook |
 | Platform | `chatting-platform --config /path/to/platform.json` | `127.0.0.1:9466` unified platform interface |
-| Worker | `python -m app.worker.main --config /path/to/worker.json` | `9465` activity UI |
+| Worker | `chatting-worker --config /path/to/worker.json` | `9465` activity UI |
 
 Listener addresses and ports are configurable. Keep control and UI endpoints
 private; expose only the intended webhook paths through an ingress proxy.

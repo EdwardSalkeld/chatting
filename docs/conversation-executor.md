@@ -16,7 +16,7 @@ assignment also continue using `exec` by default.
 Operators can also select it using an existing task from the conversation:
 
 ```bash
-python3 -P -m app.main_work_items --db /var/lib/worker/chatting-worker.db executor task:telegram:123 app-server
+chatting-work-items --db /var/lib/worker/chatting-worker.db executor task:telegram:123 app-server
 ```
 
 It runs `codex app-server` with stdio transport, separately from `codex_command`. App-server inherits the installed Codex
