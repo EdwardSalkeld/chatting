@@ -2,11 +2,13 @@ package egress
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/connectors/heartbeat"
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/contracts"
@@ -99,7 +101,7 @@ func (engine *Engine) HandleRaw(ctx context.Context, raw []byte) (Result, error)
 	defer engine.mu.Unlock()
 	message, err := contracts.DecodeEgressQueueMessage(raw)
 	if err != nil {
-		return engine.surfaceDrop(ctx, message, "invalid_payload")
+		return engine.dropInvalidPayload(ctx, message)
 	}
 	return engine.handleLocked(ctx, message)
 }
@@ -114,7 +116,7 @@ func (engine *Engine) Handle(ctx context.Context, message contracts.EgressQueueM
 
 func (engine *Engine) handleLocked(ctx context.Context, message contracts.EgressQueueMessage) (Result, error) {
 	if err := message.Validate(); err != nil {
-		return engine.surfaceDrop(ctx, message, "invalid_payload")
+		return engine.dropInvalidPayload(ctx, message)
 	}
 
 	completed, err := engine.state.IsTaskCompleted(ctx, message.TaskID, message.EnvelopeID)
@@ -181,6 +183,49 @@ func (engine *Engine) handleLocked(ctx context.Context, message contracts.Egress
 	}
 	if result.Status == "" {
 		return Result{Status: StatusStaged}, nil
+	}
+	return result, nil
+}
+
+// Only consume an invalid event's sequence when its routing identity can be
+// established. A malformed or unknown task must never advance another task.
+func (engine *Engine) dropInvalidPayload(ctx context.Context, message contracts.EgressQueueMessage) (Result, error) {
+	result, err := engine.surfaceDrop(ctx, message, "invalid_payload")
+	if err != nil || message.SchemaVersion != contracts.SchemaVersion || message.MessageType != contracts.EgressMessageTypeV2 ||
+		strings.TrimSpace(message.TaskID) == "" || strings.TrimSpace(message.EnvelopeID) == "" ||
+		strings.TrimSpace(message.EventID) == "" || message.Sequence == nil || *message.Sequence < 0 {
+		return result, err
+	}
+	task, err := engine.state.GetTask(ctx, message.TaskID)
+	if err != nil {
+		return Result{}, err
+	}
+	if task == nil || task.EnvelopeID != message.EnvelopeID {
+		return result, nil
+	}
+	completed, err := engine.state.IsTaskCompleted(ctx, message.TaskID, message.EnvelopeID)
+	if err != nil || completed {
+		return result, err
+	}
+	staged, err := engine.state.GetStagedEventBySequence(ctx, message.TaskID, *message.Sequence)
+	if err != nil {
+		return Result{}, err
+	}
+	if staged != nil {
+		// Never replace or mark an already-staged event as dispatched.
+		return result, nil
+	}
+	// Store a valid, non-dispatchable tombstone: skipSequencedEvent records its
+	// ID as dispatched before staging it, so Flush only advances the cursor.
+	body := "Dropped invalid event"
+	tombstoneID := sha256.Sum256([]byte(fmt.Sprintf("%q:%q:%d:%q", message.TaskID, message.EnvelopeID, *message.Sequence, message.EventID)))
+	message.EventID = fmt.Sprintf("invalid-egress-tombstone:%x", tombstoneID)
+	message.TraceID = "invalid-egress"
+	message.EventKind = "message"
+	message.EmittedAt = contracts.NewTimestamp(time.Now())
+	message.Message = contracts.OutboundMessage{Channel: "log", Target: "invalid-egress", Body: &body}
+	if err := engine.skipSequencedEvent(ctx, message); err != nil {
+		return Result{}, err
 	}
 	return result, nil
 }
