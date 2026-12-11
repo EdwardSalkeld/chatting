@@ -13,7 +13,7 @@ def ensure_utc(value: datetime) -> datetime:
 
 def format_utc(value: datetime) -> str:
     """Format as RFC 3339 in UTC with a ``Z`` suffix."""
-    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return ensure_utc(value).isoformat().replace("+00:00", "Z")
 
 
 def parse_utc(value: str, *, field_name: str = "timestamp") -> datetime:
