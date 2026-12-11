@@ -195,3 +195,45 @@ func TestPollFromSourceRecomputesOnCronChange(t *testing.T) {
 		t.Fatalf("ID = %q", envelopes[0].ID)
 	}
 }
+
+func TestPollRecomputesWhenTimezoneChanges(t *testing.T) {
+	now := testutil.MustTime(t, "2026-03-09T11:00:00Z")
+	job := Scheduled{ScheduleID: "sched_a", Job: Job{JobName: "daily", Content: "hello", Cron: "0 12 * * *", TimezoneName: "UTC"}}
+	source := &fakeSource{scheduled: []Scheduled{job}}
+	connector, err := NewFromSource(source, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connector.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	job.Job.TimezoneName = "Europe/Athens"
+	source.scheduled = []Scheduled{job}
+	if envelopes, err := connector.Poll(context.Background()); err != nil || len(envelopes) != 0 {
+		t.Fatalf("edit poll: %v %v", envelopes, err)
+	}
+	now = testutil.MustTime(t, "2026-03-09T12:00:00Z")
+	if envelopes, err := connector.Poll(context.Background()); err != nil || len(envelopes) != 0 {
+		t.Fatalf("old time fired: %v %v", envelopes, err)
+	}
+	now = testutil.MustTime(t, "2026-03-10T10:00:00Z")
+	if envelopes, err := connector.Poll(context.Background()); err != nil || len(envelopes) != 1 {
+		t.Fatalf("new time: %v %v", envelopes, err)
+	}
+}
+
+func TestValidateRequiresCompleteReplyChannel(t *testing.T) {
+	job := Job{JobName: "daily", Content: "hello", Cron: "0 12 * * *"}
+	job.ReplyChannelType = "telegram"
+	if err := Validate(job); err == nil {
+		t.Fatal("missing target accepted")
+	}
+	job.ReplyChannelType, job.ReplyChannelTarget = "", "123"
+	if err := Validate(job); err == nil {
+		t.Fatal("missing type accepted")
+	}
+	job.ReplyChannelType = "telegram"
+	if err := Validate(job); err != nil {
+		t.Fatal(err)
+	}
+}
