@@ -63,6 +63,15 @@ func TestSubmitEndpointDeliversAndReturnsOK(t *testing.T) {
 	}
 }
 
+func TestSubmitEndpointRejectsOversizedBody(t *testing.T) {
+	engine := newTestEngine(t, newFakeState(), nil)
+	recorder := submitEgress(t, engine, http.MethodPost, bytes.Repeat([]byte("x"), maxEgressBodyBytes+1))
+	response := decodeSubmit(t, recorder)
+	if recorder.Code != http.StatusRequestEntityTooLarge || response.Reason != "egress_payload_too_large" {
+		t.Fatalf("status = %d response = %#v", recorder.Code, response)
+	}
+}
+
 func TestSubmitEndpointReturns422OnDrop(t *testing.T) {
 	// No task registered, so the engine drops the message as unknown_task.
 	state := newFakeState()
