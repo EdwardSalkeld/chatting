@@ -1,5 +1,6 @@
 import json
 import sqlite3
+import sys
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -10,6 +11,38 @@ from app.state.maintenance import (
     maintain_worker,
 )
 from app.state import SQLiteStateStore
+from app.main_db_maintenance import main as maintenance_main
+
+
+def test_cli_does_not_create_a_missing_database(tmp_path, monkeypatch):
+    path = tmp_path / "missing.db"
+    monkeypatch.setattr(sys, "argv", ["maintenance", "prune-worker", "--db", str(path)])
+    with pytest.raises(sqlite3.OperationalError):
+        maintenance_main()
+    assert not path.exists()
+
+
+def test_cli_rejects_nonpositive_batch_before_opening_database(tmp_path, monkeypatch):
+    path = tmp_path / "missing.db"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["maintenance", "prune-worker", "--db", str(path), "--batch-size", "0"],
+    )
+    with pytest.raises(SystemExit) as error:
+        maintenance_main()
+    assert error.value.code == 2
+    assert not path.exists()
+
+
+def test_cli_reports_cleanup_count(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "worker.db"
+    SQLiteStateStore(str(path))
+    monkeypatch.setattr(
+        sys, "argv", ["maintenance", "strip-audit-transcripts", "--db", str(path)]
+    )
+    maintenance_main()
+    assert json.loads(capsys.readouterr().out) == {"audit_transcripts_removed": 0}
 
 
 @pytest.fixture
