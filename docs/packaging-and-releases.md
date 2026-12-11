@@ -79,7 +79,7 @@ build/check `.#chatting-platform`. Generated frontend assets are not committed.
 
 ## Release publication
 
-After the `CI` workflow passes for a push to this repository's `main`, the
+After the `CI`, `Lint`, and `E2E` workflows pass for a push to this repository's `main`, the
 `Release` workflow publishes `v0.1.<CI run number>` with generated release notes.
 Using the CI run number makes retries target the same tag and keeps version
 ordering independent of completion timing. These combined application releases
@@ -87,7 +87,7 @@ are separate from the historical `handler-vN` tags. The package's base version
 continues to come from `pyproject.toml`; the release tag identifies the exact
 tested source revision.
 
-Publication requires all CI jobs, including the Nix package build, to succeed.
+Publication requires all jobs in those workflows, including the Nix package build, to succeed.
 Failed runs, pull-request runs and fork results cannot publish. If main has
 advanced, a stale completion is skipped. Existing tags must point directly at
 the tested SHA; tags are never moved. A retry leaves an existing release

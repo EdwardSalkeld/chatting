@@ -17,6 +17,9 @@ function fixture(changes = {}) {
   };
   const record = name => async args => { calls.push([name, args]); return { data: {} }; };
   const github = { rest: {
+    actions: { listWorkflowRuns: async () => ({ data: { workflow_runs: [{
+      ...context.payload.workflow_run, id: 123, status: 'completed',
+    }] } }) },
     git: { getRef: async () => { throw notFound(); }, createRef: record('tag') },
     repos: {
       getBranch: async () => ({ data: { commit: { sha } } }),
@@ -58,9 +61,43 @@ test('ignores failed, PR, fork, non-main and stale CI results', async () => {
 test('rejects malformed source identifiers', async () => {
   for (const change of [{ head_sha: 'main' }, { run_number: 0 }, { run_number: '42' }]) {
     const f = fixture(change);
-    await assert.rejects(release(f), /Invalid CI source/);
+    await assert.rejects(release(f), /Invalid CI (source|run)/);
     assert.deepEqual(f.calls, []);
   }
+});
+
+test('does not publish until each workflow has a successful latest main-push run', async () => {
+  for (const missing of ['ci.yml', 'lint.yml', 'e2e.yml']) {
+    const f = fixture();
+    const original = f.github.rest.actions.listWorkflowRuns;
+    f.github.rest.actions.listWorkflowRuns = async args => args.workflow_id === missing
+      ? { data: { workflow_runs: [] } } : original(args);
+    await release(f);
+    assert.deepEqual(f.calls, []);
+  }
+  const f = fixture();
+  const original = f.github.rest.actions.listWorkflowRuns;
+  f.github.rest.actions.listWorkflowRuns = async args => {
+    const result = await original(args);
+    if (args.workflow_id === 'lint.yml') result.data.workflow_runs.unshift({
+      ...result.data.workflow_runs[0], id: 124, status: 'in_progress', conclusion: null,
+    });
+    return result;
+  };
+  await release(f);
+  assert.deepEqual(f.calls, []);
+});
+
+test('uses the CI run number when a different workflow completes last', async () => {
+  const f = fixture({ run_number: 99 });
+  const original = f.github.rest.actions.listWorkflowRuns;
+  f.github.rest.actions.listWorkflowRuns = async args => {
+    const result = await original(args);
+    if (args.workflow_id === 'ci.yml') result.data.workflow_runs[0].run_number = 42;
+    return result;
+  };
+  await release(f);
+  assert.equal(f.calls[0][1].ref, 'refs/tags/v0.1.42');
 });
 
 test('reruns leave an existing matching release unchanged', async () => {

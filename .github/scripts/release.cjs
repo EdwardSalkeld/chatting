@@ -1,4 +1,4 @@
-// Publish only this repository's successful main-push CI results. No deployment
+// Publish only after this repository's main-push checks pass. No deployment
 // repositories, external write tokens, or unchecked workflow artifacts are used.
 module.exports = async function release({ github, context, core }) {
   const run = context.payload.workflow_run;
@@ -9,9 +9,8 @@ module.exports = async function release({ github, context, core }) {
     core.info('Not a successful main-push CI run from this repository; skipping.');
     return;
   }
-  if (!/^[0-9a-f]{40}$/.test(run.head_sha) ||
-      !Number.isSafeInteger(run.run_number) || run.run_number <= 0) {
-    throw new Error('Invalid CI source SHA or run number');
+  if (!/^[0-9a-f]{40}$/.test(run.head_sha)) {
+    throw new Error('Invalid CI source SHA');
   }
   const api = { owner, repo };
   const { data: branch } = await github.rest.repos.getBranch({ ...api, branch: 'main' });
@@ -19,7 +18,27 @@ module.exports = async function release({ github, context, core }) {
     core.info('Main has advanced; leaving publication to its successful CI run.');
     return;
   }
-  const tag = `v0.1.${run.run_number}`;
+  const required = ['ci.yml', 'lint.yml', 'e2e.yml'];
+  let ciRun;
+  for (const workflow_id of required) {
+    const { data } = await github.rest.actions.listWorkflowRuns({
+      ...api, workflow_id, head_sha: run.head_sha, event: 'push', branch: 'main', per_page: 100,
+    });
+    const candidates = data.workflow_runs.filter(candidate =>
+      candidate.head_sha === run.head_sha && candidate.event === 'push' &&
+      candidate.head_branch === 'main' && candidate.head_repository?.full_name === `${owner}/${repo}`);
+    candidates.sort((a, b) => b.id - a.id);
+    const latest = candidates[0];
+    if (!latest || latest.status !== 'completed' || latest.conclusion !== 'success') {
+      core.info(`${workflow_id} has not passed for ${run.head_sha}; waiting for all checks.`);
+      return;
+    }
+    if (workflow_id === 'ci.yml') ciRun = latest;
+  }
+  if (!Number.isSafeInteger(ciRun.run_number) || ciRun.run_number <= 0) {
+    throw new Error('Invalid CI run number');
+  }
+  const tag = `v0.1.${ciRun.run_number}`;
   const ref = `tags/${tag}`;
   let existing;
   try {
@@ -44,7 +63,7 @@ module.exports = async function release({ github, context, core }) {
   await github.rest.repos.createRelease({
     ...api, tag_name: tag, target_commitish: run.head_sha,
     name: `Chatting ${tag}`, generate_release_notes: true, make_latest: 'legacy',
-    body: `Source and Nix packages verified by CI run ${run.html_url}.`,
+    body: `Source and Nix packages verified by CI run ${ciRun.html_url}; Lint and E2E also passed.`,
   });
   core.info(`Published ${tag} from ${run.head_sha}.`);
 };

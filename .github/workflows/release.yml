@@ -2,7 +2,7 @@ name: Release
 
 on:
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Lint, E2E]
     types: [completed]
     branches: [main]
 
@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     steps:
       - name: Checkout the tested main commit
         uses: actions/checkout@v7
