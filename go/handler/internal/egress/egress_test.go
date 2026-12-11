@@ -3,6 +3,7 @@ package egress
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -419,6 +420,100 @@ func TestHandleClosesTaskWhenStagedCompletionFollowsDisallowedDrop(t *testing.T)
 	}
 	if len(dispatcher.messages) != 0 {
 		t.Fatalf("dispatch count = %d, want 0", len(dispatcher.messages))
+	}
+}
+
+func TestInvalidSequencedEventDoesNotStrandCompletion(t *testing.T) {
+	ctx := context.Background()
+	task := testTaskMessage(t)
+	state := newFakeState()
+	state.addTask(task)
+	dispatcher := &recordingDispatcher{}
+	engine := newTestEngineWithState(t, state, dispatcher, nil)
+	completion := testEgressMessage(t, task, intPtr(1), "evt:completion", "completion")
+	if _, err := engine.Handle(ctx, completion); err != nil {
+		t.Fatal(err)
+	}
+	invalid := testEgressMessage(t, task, intPtr(0), "evt:invalid", "message")
+	invalid.Message.Target = ""
+	result, err := engine.Handle(ctx, invalid)
+	if err != nil || result.Status != StatusDropped || result.Reason != "invalid_payload" {
+		t.Fatalf("invalid result = %#v, %v", result, err)
+	}
+	if state.completed[task.TaskID] != task.Envelope.ID || len(dispatcher.messages) != 0 {
+		t.Fatal("completion must apply without dispatching the invalid message")
+	}
+}
+
+func TestInvalidEventCannotAdvanceAnotherEnvelope(t *testing.T) {
+	ctx := context.Background()
+	task := testTaskMessage(t)
+	state := newFakeState()
+	state.addTask(task)
+	engine := newTestEngineWithState(t, state, &recordingDispatcher{}, nil)
+	invalid := testEgressMessage(t, task, intPtr(0), "evt:invalid", "message")
+	invalid.EnvelopeID = "another-envelope"
+	invalid.Message.Target = ""
+	if _, err := engine.Handle(ctx, invalid); err != nil {
+		t.Fatal(err)
+	}
+	if state.expected[task.TaskID] != 0 {
+		t.Fatal("mismatched envelope advanced the sequence")
+	}
+}
+
+func TestInvalidEventDoesNotOverwriteStagedEvent(t *testing.T) {
+	ctx := context.Background()
+	task := testTaskMessage(t)
+	state := newFakeState()
+	state.addTask(task)
+	dispatcher := &recordingDispatcher{}
+	engine := newTestEngineWithState(t, state, dispatcher, nil)
+	valid := testEgressMessage(t, task, intPtr(1), "evt:real", "message")
+	if _, err := engine.Handle(ctx, valid); err != nil {
+		t.Fatal(err)
+	}
+	invalid := testEgressMessage(t, task, intPtr(1), "evt:fake", "message")
+	invalid.Message.Target = ""
+	if _, err := engine.Handle(ctx, invalid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.Handle(ctx, testEgressMessage(t, task, intPtr(0), "evt:first", "message")); err != nil {
+		t.Fatal(err)
+	}
+	if len(dispatcher.messages) != 2 {
+		t.Fatalf("got %d deliveries, want both valid events", len(dispatcher.messages))
+	}
+}
+
+func TestSQLiteInvalidRawEventUnblocksStagedCompletion(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlitestate.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	task := testTaskMessage(t)
+	if err := store.RecordTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	engine := newTestEngineWithState(t, store, &recordingDispatcher{}, nil)
+	if _, err := engine.Handle(ctx, testEgressMessage(t, task, intPtr(1), "evt:completion", "completion")); err != nil {
+		t.Fatal(err)
+	}
+	invalid := testEgressMessage(t, task, intPtr(0), "evt:bad", "message")
+	invalid.Message.Target = ""
+	raw, err := json.Marshal(invalid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.HandleRaw(ctx, raw)
+	if err != nil || result.Reason != "invalid_payload" {
+		t.Fatalf("result = %#v, %v", result, err)
+	}
+	completed, err := store.IsTaskCompleted(ctx, task.TaskID, task.Envelope.ID)
+	if err != nil || !completed {
+		t.Fatalf("completion = %v, %v", completed, err)
 	}
 }
 
