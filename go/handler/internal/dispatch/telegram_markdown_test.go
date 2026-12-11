@@ -17,6 +17,7 @@ func TestRenderTelegramMarkdown(t *testing.T) {
 		{"unsafe link", "[click](javascript:alert%281%29)", "click (javascript:alert%281%29)"},
 		{"heading and list", "# Title\n\n- One\n- Two", "<b>Title</b>\n\n• One\n• Two"},
 		{"ordered list", "3. Three\n4. Four", "3. Three\n4. Four"},
+		{"nested list", "- a\n  - b\n    1. c\n- d", "• a\n  • b\n    1. c\n• d"},
 		{"escaped markup", `\*literal\*`, "*literal*"},
 		{"entities", "&copy; &#169; &amp;", "© © &amp;"},
 		{"malformed markup", "**unfinished [link", "**unfinished [link"},
