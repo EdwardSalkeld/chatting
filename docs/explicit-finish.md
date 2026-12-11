@@ -10,7 +10,7 @@ other items that happen to share a chat. The activity page displays the setting.
 An operator can also use:
 
 ```sh
-python3 -P -m app.main_work_items --db /var/lib/worker/chatting-worker.db explicit-finish TASK_ID on
+chatting-work-items --db /var/lib/worker/chatting-worker.db explicit-finish TASK_ID on
 ```
 
 When enabled, the supervisor creates a private Unix socket for each execution and
