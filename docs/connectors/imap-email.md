@@ -21,10 +21,10 @@ Replies go out over SMTP.
 ## Output mapping
 
 - `source`: `email`
-- `id` / `dedupe_key`: `email:<message-number>`. The current client uses IMAP
-  sequence numbers, which can change after expunge; see [#350](https://github.com/EdwardSalkeld/chatting/issues/350).
-- The current fetch can mark mail seen before task publication; with `UNSEEN`,
-  a publication failure may therefore leave a message unprocessed (#350).
+- `id` / `dedupe_key`: `email:<mailbox-hash>:<uidvalidity>:<uid>`.
+  Fetching does not mark mail seen; the connector marks it seen after the task
+  has been published and recorded, or when a previously published message is
+  encountered again.
 - `content`: `Subject: <subject>\n\n<body>`
 - `actor`: the sender address, when it parses
 - `reply_channel`: the sender address, otherwise `imap_username`, with
@@ -32,3 +32,7 @@ Replies go out over SMTP.
 
 A missing or invalid `Date`
 header falls back to the time the message was polled.
+
+The UID-based identity replaces the old sequence-number identity. Deployments
+using a search other than `UNSEEN` should review their search criterion before
+upgrading: messages returned again under the new identity can be processed again.

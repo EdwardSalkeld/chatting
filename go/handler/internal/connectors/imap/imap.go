@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
@@ -50,8 +51,10 @@ func safeResponseError(line string) error {
 type Client interface {
 	Login(username string, password string) error
 	Select(mailbox string) error
+	UIDValidity() string
 	Search(criterion string) ([]string, error)
 	FetchRFC822(uid string) ([]byte, error)
+	MarkSeen(uid string) error
 	Logout() error
 }
 
@@ -188,6 +191,10 @@ func (connector *Connector) Poll(ctx context.Context) (envelopes []contracts.Tas
 	if err := client.Select(connector.config.Mailbox); err != nil {
 		return nil, err
 	}
+	validity := client.UIDValidity()
+	if !validUID(validity) {
+		return nil, errors.New("imap_missing_uidvalidity")
+	}
 	stage = "search"
 	uids, err := client.Search(connector.config.SearchCriterion)
 	if err != nil {
@@ -195,6 +202,9 @@ func (connector *Connector) Poll(ctx context.Context) (envelopes []contracts.Tas
 	}
 	envelopes = make([]contracts.TaskEnvelope, 0, len(uids))
 	for _, uid := range uids {
+		if !validUID(uid) {
+			return envelopes, errors.New("imap_invalid_uid")
+		}
 		stage = "fetch"
 		raw, err := client.FetchRFC822(uid)
 		// Return already-fetched envelopes even if a later fetch fails.
@@ -204,7 +214,7 @@ func (connector *Connector) Poll(ctx context.Context) (envelopes []contracts.Tas
 		if len(raw) == 0 {
 			return envelopes, errors.New("imap_empty_message")
 		}
-		envelope, err := connector.toEnvelope(uid, raw)
+		envelope, err := connector.toEnvelope(validity, uid, raw)
 		if err != nil {
 			log.Print("IMAP message skipped: stage=decode kind=invalid_message")
 			continue
@@ -214,7 +224,46 @@ func (connector *Connector) Poll(ctx context.Context) (envelopes []contracts.Tas
 	return envelopes, nil
 }
 
-func (connector *Connector) toEnvelope(uid string, raw []byte) (contracts.TaskEnvelope, error) {
+func validUID(value string) bool {
+	n, err := strconv.ParseUint(value, 10, 32)
+	return err == nil && n > 0 && strconv.FormatUint(n, 10) == value
+}
+
+func (connector *Connector) mailboxKey() string {
+	identity := fmt.Sprintf("%q:%q:%q:%d", connector.config.Host, connector.config.Username, connector.config.Mailbox, connector.config.Port)
+	digest := sha256.Sum256([]byte(identity))
+	return fmt.Sprintf("%x", digest[:16])
+}
+
+// AckEnvelope is called only after durable publication (or a dedupe hit).
+// A fresh session checks UIDVALIDITY so a recreated mailbox cannot cause an
+// old acknowledgement to mark an unrelated message as seen.
+func (connector *Connector) AckEnvelope(ctx context.Context, envelopeID string) error {
+	parts := strings.Split(envelopeID, ":")
+	if len(parts) != 4 || parts[0] != "email" || parts[1] != connector.mailboxKey() || !validUID(parts[2]) || !validUID(parts[3]) {
+		return errors.New("imap_invalid_envelope_id")
+	}
+	client, err := connector.clientFactory(ctx, ClientConfig{
+		Host: connector.config.Host, Port: connector.config.Port,
+		UseSSL: connector.config.UseSSL, Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = client.Logout() }()
+	if err := client.Login(connector.config.Username, connector.config.Password); err != nil {
+		return err
+	}
+	if err := client.Select(connector.config.Mailbox); err != nil {
+		return err
+	}
+	if client.UIDValidity() != parts[2] {
+		return errors.New("imap_uidvalidity_changed")
+	}
+	return client.MarkSeen(parts[3])
+}
+
+func (connector *Connector) toEnvelope(validity, uid string, raw []byte) (contracts.TaskEnvelope, error) {
 	parsed, err := mail.ReadMessage(bytes.NewReader(raw))
 	if err != nil {
 		return contracts.TaskEnvelope{}, err
@@ -232,9 +281,9 @@ func (connector *Connector) toEnvelope(uid string, raw []byte) (contracts.TaskEn
 	if subject == "" {
 		subject = "(no subject)"
 	}
-	body, attachments := extractMessageContent(parsed, uid, connector.attachmentDir)
+	body, attachments := extractMessageContent(parsed, connector.mailboxKey()+"-"+validity+"-"+uid, connector.attachmentDir)
 	receivedAt := parseReceivedAt(parsed.Header.Get("Date"), connector.now())
-	eventID := "email:" + uid
+	eventID := "email:" + connector.mailboxKey() + ":" + validity + ":" + uid
 	var actor *string
 	if fromAddress != "" {
 		value := fromAddress
@@ -468,12 +517,13 @@ func parseReceivedAt(value string, fallback time.Time) time.Time {
 const DefaultIOTimeout = 60 * time.Second
 
 type NetClient struct {
-	conn       net.Conn
-	reader     *bufio.Reader
-	writer     *bufio.Writer
-	nextID     atomic.Uint64
-	stopCancel func() bool
-	broken     bool
+	conn        net.Conn
+	reader      *bufio.Reader
+	writer      *bufio.Writer
+	nextID      atomic.Uint64
+	stopCancel  func() bool
+	broken      bool
+	uidValidity string
 }
 
 func DialClient(ctx context.Context, config ClientConfig) (Client, error) {
@@ -526,12 +576,28 @@ func (client *NetClient) Login(username string, password string) error {
 }
 
 func (client *NetClient) Select(mailbox string) error {
-	_, err := client.commandOK("SELECT %s", quoteIMAP(mailbox))
-	return err
+	client.uidValidity = ""
+	lines, err := client.commandOK("SELECT %s", quoteIMAP(mailbox))
+	if err != nil {
+		return err
+	}
+	for _, line := range lines {
+		if matches := uidValidityPattern.FindStringSubmatch(line); len(matches) == 2 {
+			client.uidValidity = matches[1]
+		}
+	}
+	if !validUID(client.uidValidity) {
+		return errors.New("imap_missing_uidvalidity")
+	}
+	return nil
 }
 
+var uidValidityPattern = regexp.MustCompile(`(?i)\[UIDVALIDITY ([0-9]+)\]`)
+
+func (client *NetClient) UIDValidity() string { return client.uidValidity }
+
 func (client *NetClient) Search(criterion string) ([]string, error) {
-	lines, err := client.commandOK("SEARCH %s", criterion)
+	lines, err := client.commandOK("UID SEARCH %s", criterion)
 	if err != nil {
 		return nil, err
 	}
@@ -546,7 +612,10 @@ func (client *NetClient) Search(criterion string) ([]string, error) {
 
 func (client *NetClient) FetchRFC822(uid string) ([]byte, error) {
 	tag := client.nextTag()
-	if err := client.writeCommand(tag, "FETCH %s (RFC822)", uid); err != nil {
+	if !validUID(uid) {
+		return nil, errors.New("imap_invalid_uid")
+	}
+	if err := client.writeCommand(tag, "UID FETCH %s (BODY.PEEK[])", uid); err != nil {
 		return nil, client.ioFailed(err)
 	}
 	var payload []byte
@@ -571,6 +640,14 @@ func (client *NetClient) FetchRFC822(uid string) ([]byte, error) {
 			return nil, client.ioFailed(err)
 		}
 	}
+}
+
+func (client *NetClient) MarkSeen(uid string) error {
+	if !validUID(uid) {
+		return errors.New("imap_invalid_uid")
+	}
+	_, err := client.commandOK("UID STORE %s +FLAGS.SILENT (\\Seen)", uid)
+	return err
 }
 
 func (client *NetClient) Logout() error {
@@ -599,7 +676,7 @@ func (client *NetClient) commandOK(format string, args ...any) ([]string, error)
 		line = strings.TrimRight(line, "\r\n")
 		if strings.HasPrefix(line, tag+" ") {
 			if strings.Contains(line, " OK") {
-				return lines, nil
+				return append(lines, line), nil
 			}
 			return lines, safeResponseError(line)
 		}
