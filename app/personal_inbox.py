@@ -628,13 +628,19 @@ def codex_structured(
             raise
         finally:
             if sink := usage_sink.get():
-                sink(
-                    {
-                        "status": status,
-                        "model": model or None,
-                        "usage": cli_usage(output),
-                    }
-                )
+                try:
+                    sink(
+                        {
+                            "status": status,
+                            "model": model or None,
+                            "usage": cli_usage(output),
+                        }
+                    )
+                except Exception as error:
+                    LOGGER.error(
+                        "personal_inbox_usage_record_failed error_type=%s",
+                        type(error).__name__,
+                    )
 
 
 DIGEST_INSTRUCTIONS = (
