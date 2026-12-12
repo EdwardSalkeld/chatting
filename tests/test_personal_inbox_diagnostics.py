@@ -83,6 +83,10 @@ def test_ack_failure_then_cached_recovery_is_correlated(inbox, caplog):
     "error,reason",
     [
         (ValueError("private body"), "unexpected_error"),
+        (
+            ValueError("ledger evidence quote not found in screened email"),
+            "ledger_evidence_quote_not_found_in_screened_email",
+        ),
         (json.JSONDecodeError("private error", "private output", 0), "invalid_json"),
         (
             subprocess.TimeoutExpired("private command", 10, output="private"),
