@@ -9,7 +9,7 @@ buildGoModule {
   pname = "chatting-handler";
   inherit src version;
   modRoot = "go/handler";
-  vendorHash = "sha256-JSdSizwhJKUMTLw8NqgTilkEWHf27gJWSweBd6DtJuE=";
+  vendorHash = "sha256-eDmQ0GbRY8KOAUe3fvbSi+eD77SV+aINjt1z7v1LuzU=";
   subPackages = [ "cmd/chatting-handler" ];
   ldflags = [ "-X main.version=${version}+${revision}" ];
   checkPhase = ''
