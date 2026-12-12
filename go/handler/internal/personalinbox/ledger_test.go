@@ -275,6 +275,32 @@ func TestAttachmentInvoiceProducesOneReviewPrompt(t *testing.T) {
 	}
 }
 
+func TestExhaustedLedgerExtractionProducesReviewAndNoEntry(t *testing.T) {
+	service, _, _, _ := fixture(t)
+	ctx := context.Background()
+	if err := service.Store.insertMessage(ctx, Message{ID: "failed", LedgerEligible: true}); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"kind":"personal_inbox.ledger_result.v1","message_id":"failed","relevant":false,"ledger_review":true,"fields":{}}`)
+	if _, err := service.ledgerResult(ctx, raw); err == nil {
+		t.Fatal("must retain result if review destination is missing")
+	}
+	service.Config.LedgerTarget = "ledger-log"
+	for range 2 {
+		if invalid, err := service.ledgerResult(ctx, raw); invalid || err != nil {
+			t.Fatalf("invalid=%v err=%v", invalid, err)
+		}
+	}
+	effects, err := service.Store.effects(ctx, "id=?", "failed:ledger-review")
+	if err != nil || len(effects) != 1 || effects[0].Target != "ledger-log" || !strings.Contains(effects[0].Body, "after 3 attempts") {
+		t.Fatalf("effects=%+v err=%v", effects, err)
+	}
+	entries, err := service.Store.effects(ctx, "id=?", "failed:ledger")
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("entries=%+v err=%v", entries, err)
+	}
+}
+
 func TestSimilarOrdersProduceReviewSuggestion(t *testing.T) {
 	service, _, _, _ := fixture(t)
 	ctx := context.Background()

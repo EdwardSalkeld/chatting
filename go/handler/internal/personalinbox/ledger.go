@@ -121,12 +121,16 @@ func (service *Service) ledgerResult(ctx context.Context, raw []byte) (bool, err
 		Relevant         *bool           `json:"relevant"`
 		OrderReference   string          `json:"order_reference"`
 		AttachmentReview bool            `json:"attachment_review"`
+		LedgerReview     bool            `json:"ledger_review"`
 		Fields           json.RawMessage `json:"fields"`
 	}
 	if strictJSON(raw, &result) != nil {
 		return true, nil
 	}
 	if result.Relevant == nil || result.Fields == nil {
+		return true, nil
+	}
+	if result.LedgerReview && *result.Relevant {
 		return true, nil
 	}
 	messages, err := service.Store.messages(ctx, "id=?", result.MessageID)
@@ -141,6 +145,16 @@ func (service *Service) ledgerResult(ctx context.Context, raw []byte) (bool, err
 		return false, nil
 	}
 	var effects []Effect
+	if result.LedgerReview {
+		if service.Config.LedgerTarget == "" {
+			return false, fmt.Errorf("ledger review destination unavailable")
+		}
+		status := "pending"
+		if service.Config.DryRun {
+			status = "preview"
+		}
+		effects = append(effects, Effect{ID: m.ID + ":ledger-review", MessageID: m.ID, Kind: "telegram", Target: service.Config.LedgerTarget, Body: "Spend ledger: automatic extraction failed after 3 attempts; please review this email\n" + service.link(m, ""), Status: status})
+	}
 	if *result.Relevant {
 		var fields ledgerFields
 		if strictJSON(result.Fields, &fields) != nil || !fields.valid() {

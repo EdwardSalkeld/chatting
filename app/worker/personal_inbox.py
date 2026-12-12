@@ -39,6 +39,7 @@ from app.personal_inbox import (
 )
 
 LOGGER = logging.getLogger(__name__)
+LEDGER_MAX_ATTEMPTS = 3
 
 
 def prepare(
@@ -210,11 +211,61 @@ def _process_one(
                     source="personal_email",
                 )
 
-        token = usage_sink.set(record_usage)
-        try:
-            result = work()
-        finally:
-            usage_sink.reset(token)
+        ledger_task = picked.payload["kind"] == "personal_inbox.ledger_extract.v1"
+        attempts = 0
+        exhausted_before = False
+        if ledger_task:
+            # Count before invoking the models, so a worker crash cannot reset
+            # the budget. The identity is independent of duplicate queue GUIDs.
+            with cache:
+                cache.execute(
+                    "CREATE TABLE IF NOT EXISTS ledger_attempts (id TEXT PRIMARY KEY, attempts INTEGER NOT NULL)"
+                )
+                cache.execute(
+                    "INSERT INTO ledger_attempts VALUES (?, 0) ON CONFLICT(id) DO NOTHING",
+                    (task_id,),
+                )
+                attempts = cache.execute(
+                    "SELECT attempts FROM ledger_attempts WHERE id=?", (task_id,)
+                ).fetchone()[0]
+                exhausted_before = attempts >= LEDGER_MAX_ATTEMPTS
+                if attempts < LEDGER_MAX_ATTEMPTS:
+                    cache.execute(
+                        "UPDATE ledger_attempts SET attempts=attempts+1 WHERE id=?",
+                        (task_id,),
+                    )
+                    attempts += 1
+
+        def review_result() -> dict[str, Any]:
+            return {
+                "kind": "personal_inbox.ledger_result.v1",
+                "message_id": picked.payload["message_id"],
+                "relevant": False,
+                "fields": {},
+                "ledger_review": True,
+            }
+
+        if exhausted_before:
+            result = review_result()
+        else:
+            token = usage_sink.set(record_usage)
+            try:
+                result = work()
+            except Exception as error:
+                if not ledger_task or attempts < LEDGER_MAX_ATTEMPTS:
+                    raise
+                reason, location = diagnostics.failure_details(error)
+                LOGGER.warning(
+                    "personal inbox ledger retry limit reached task_ref=%s reason=%s source=%s",
+                    context.task_ref
+                    if (context := diagnostics.current.get())
+                    else "unknown",
+                    reason,
+                    location,
+                )
+                result = review_result()
+            finally:
+                usage_sink.reset(token)
         diagnostics.mark_stage("cache_write")
         with cache:
             cache.execute(
