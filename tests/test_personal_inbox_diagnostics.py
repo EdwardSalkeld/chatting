@@ -9,7 +9,7 @@ import pytest
 
 from app.broker.bbmb_client import PickedMessage
 from app import personal_inbox_diagnostics as diagnostics
-from app.worker.personal_inbox import process_one
+from app.worker.personal_inbox import open_cache, process_one
 
 
 @pytest.fixture
@@ -40,6 +40,76 @@ def inbox():
 def run(inbox):
     broker, cache = inbox
     return process_one(broker, cache, jev_key="private-key", summary_model="model")
+
+
+def test_ledger_attempts_are_bounded_across_duplicate_deliveries_and_restarts(tmp_path):
+    broker = Mock()
+    path = str(tmp_path / "cache.db")
+    cache = open_cache(path)
+    inbox = (broker, cache)
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "mail1",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "Shop",
+            "subject": "Receipt",
+            "date": "",
+            "body": "Paid £5",
+            "incomplete": False,
+        },
+    }
+    broker.pickup_json.return_value = PickedMessage(guid="first", payload=task)
+    with patch(
+        "app.worker.personal_inbox.extract_ledger", side_effect=ValueError("private")
+    ) as model:
+        for _ in range(2):
+            with pytest.raises(ValueError):
+                run(inbox)
+        cache.close()
+        cache = open_cache(path)
+        inbox = (broker, cache)
+        broker.pickup_json.return_value = PickedMessage(guid="duplicate", payload=task)
+        assert run(inbox)
+        # A duplicate is served from the persisted result, including after a
+        # collector restart, without another model invocation.
+        assert run(inbox)
+        # A changed payload has a different cache fingerprint, but the same
+        # email must still retain its exhausted attempt budget.
+        changed = {**task, "mail": {**task["mail"], "body": "Paid £5.00"}}
+        broker.pickup_json.return_value = PickedMessage(guid="changed", payload=changed)
+        assert run(inbox)
+        assert model.call_count == 3
+        result = broker.publish_json.call_args.args[1]
+        assert result["ledger_review"] is True
+        assert result["relevant"] is False
+    cache.close()
+
+
+def test_ledger_crashes_consume_attempt_budget(inbox):
+    broker, cache = inbox
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "mail2",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "Shop",
+            "subject": "Receipt",
+            "date": "",
+            "body": "Paid £5",
+            "incomplete": False,
+        },
+    }
+    broker.pickup_json.return_value = PickedMessage(guid="first", payload=task)
+    with patch(
+        "app.worker.personal_inbox.extract_ledger", side_effect=KeyboardInterrupt
+    ) as model:
+        for _ in range(3):
+            with pytest.raises(KeyboardInterrupt):
+                run(inbox)
+        assert run(inbox)
+        assert model.call_count == 3
+        assert broker.publish_json.call_args.args[1]["ledger_review"] is True
 
 
 def test_digest_validation_failure_has_safe_reason_and_source(inbox, caplog):
