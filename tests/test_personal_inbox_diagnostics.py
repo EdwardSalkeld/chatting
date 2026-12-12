@@ -74,6 +74,11 @@ def test_ledger_attempts_are_bounded_across_duplicate_deliveries_and_restarts(tm
         # A duplicate is served from the persisted result, including after a
         # collector restart, without another model invocation.
         assert run(inbox)
+        # A changed payload has a different cache fingerprint, but the same
+        # email must still retain its exhausted attempt budget.
+        changed = {**task, "mail": {**task["mail"], "body": "Paid £5.00"}}
+        broker.pickup_json.return_value = PickedMessage(guid="changed", payload=changed)
+        assert run(inbox)
         assert model.call_count == 3
         result = broker.publish_json.call_args.args[1]
         assert result["ledger_review"] is True
