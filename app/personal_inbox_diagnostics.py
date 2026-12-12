@@ -59,6 +59,8 @@ SAFE_REASONS = {
     "invalid task identity",
     "invalid mail fields",
     "invalid mail text",
+    "ledger evidence quote not found in screened email",
+    "ledger transaction evidence is uncertain",
     "invalid completeness flag",
     "invalid Jev Noul answer",
     "codex exited non-zero",

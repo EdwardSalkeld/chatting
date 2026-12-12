@@ -142,6 +142,7 @@ def test_promotional_offer_requires_real_evidence(monkeypatch, decision, quote, 
                 "fields": {"merchant": "Shop", "amount": "3.60"},
             },
             {"decision": decision, "quote": quote},
+            {"decision": decision, "quote": quote},
         ]
     )
     monkeypatch.setattr(
@@ -154,6 +155,51 @@ def test_promotional_offer_requires_real_evidence(monkeypatch, decision, quote, 
         result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
         assert result["relevant"] is False
         assert result["fields"] == {}
+
+
+def test_invalid_quote_gets_one_independent_retry(monkeypatch):
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "receipt",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "Cab",
+            "subject": "Your trip",
+            "date": "",
+            "body": "Thanks for riding. Total £14.43. Paid by Visa.",
+            "incomplete": False,
+        },
+    }
+    monkeypatch.setattr(
+        personal_inbox,
+        "jev_triage",
+        lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
+    )
+    responses = iter(
+        [
+            {
+                "relevant": True,
+                "order_reference": None,
+                "order_update": False,
+                "attachment_review": False,
+                "attachment_quote": None,
+                "fields": {"merchant": "Cab", "amount": "14.43"},
+            },
+            {"decision": "supported", "quote": "Thanks for riding. Paid by Visa."},
+            {"decision": "supported", "quote": "Total £14.43. Paid by Visa."},
+        ]
+    )
+    calls = []
+
+    def model(*args, **kwargs):
+        calls.append(args[0])
+        return next(responses)
+
+    monkeypatch.setattr(personal_inbox, "codex_structured", model)
+    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    assert result["fields"]["amount"] == "14.43"
+    assert len(calls) == 3
+    assert "previous quotation was not" in calls[-1]
 
 
 @pytest.mark.parametrize("invoice", [False, True])
