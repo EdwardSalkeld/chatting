@@ -43,6 +43,12 @@ jobs:
       - name: Sync dependencies
         run: uv sync --locked
 
+      - name: Check Go vendor directory
+        working-directory: go/handler
+        run: |
+          go mod vendor -o "${RUNNER_TEMP}/go-vendor-check"
+          diff -qr vendor "${RUNNER_TEMP}/go-vendor-check"
+
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
