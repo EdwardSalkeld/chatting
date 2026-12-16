@@ -38,9 +38,14 @@ func (broker *fakeBroker) PickupJSON(_ context.Context, queue string, _, _ int) 
 	if len(broker.queues[queue]) == 0 {
 		return nil, nil
 	}
-	return broker.queues[queue][0], nil
+	picked := broker.queues[queue][0]
+	picked.Receipt = "receipt-" + picked.GUID
+	return picked, nil
 }
-func (broker *fakeBroker) Ack(_ context.Context, queue, guid string) error {
+func (broker *fakeBroker) Ack(_ context.Context, queue, guid, receipt string) error {
+	if guid != broker.queues[queue][0].GUID || receipt != "receipt-"+guid {
+		return errors.New("wrong delivery")
+	}
 	if broker.failAck {
 		return errors.New("ack failed")
 	}

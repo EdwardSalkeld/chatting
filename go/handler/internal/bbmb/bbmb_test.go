@@ -67,7 +67,7 @@ func TestAdapterPublishJSONEnsuresQueueAndPublishesEncodedPayload(t *testing.T) 
 
 func TestAdapterPickupJSONReturnsObjectPayload(t *testing.T) {
 	server := newFakeServer(t, func(request bbmbRequest) []byte {
-		if request.command != commandPickupMessage {
+		if request.command != commandPickupWithReceipt {
 			t.Fatalf("unexpected command: %d", request.command)
 		}
 		if request.strings[0] != "chatting.egress.v1" {
@@ -80,7 +80,7 @@ func TestAdapterPickupJSONReturnsObjectPayload(t *testing.T) {
 		payload = append(payload, writeString("guid-egress-1")...)
 		payload = append(payload, writeString(`{"message_type":"chatting.egress.v2","sequence":0}`)...)
 		payload = append(payload, writeString(checksum(`{"message_type":"chatting.egress.v2","sequence":0}`))...)
-		return payload
+		return append(payload, writeString("receipt-1")...)
 	})
 	defer server.close()
 
@@ -91,6 +91,9 @@ func TestAdapterPickupJSONReturnsObjectPayload(t *testing.T) {
 	}
 	if picked == nil {
 		t.Fatal("picked = nil")
+	}
+	if picked.Receipt != "receipt-1" {
+		t.Fatal("missing receipt")
 	}
 	if picked.GUID != "guid-egress-1" {
 		t.Fatalf("guid = %q", picked.GUID)
@@ -111,7 +114,7 @@ func TestAdapterRejectsInvalidPickupPayload(t *testing.T) {
 		t.Run(tc.operation, func(t *testing.T) {
 			server := newPickupPayloadServer(t, "guid-bad", tc.payload)
 			defer server.close()
-			_, err := newTestAdapter(t, server.address).PickupJSON(context.Background(), "chatting.egress.v1", 0, 0)
+			_, err := newTestAdapter(t, server.address).PickupJSON(context.Background(), "chatting.egress.v1", 30, 0)
 			var opErr *OperationError
 			if !errors.As(err, &opErr) || opErr.Operation != tc.operation {
 				t.Fatalf("error = %#v", err)
@@ -122,18 +125,18 @@ func TestAdapterRejectsInvalidPickupPayload(t *testing.T) {
 
 func TestAdapterAckDeletesMessage(t *testing.T) {
 	server := newFakeServer(t, func(request bbmbRequest) []byte {
-		if request.command != commandDeleteMessage {
+		if request.command != commandAcknowledge {
 			t.Fatalf("unexpected command: %d", request.command)
 		}
-		if got, want := request.strings, []string{"chatting.egress.v1", "guid-1"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("delete args = %#v", got)
+		if got, want := request.strings, []string{"chatting.egress.v1", "guid-1", "receipt-1"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("acknowledgement args = %#v", got)
 		}
 		return []byte{statusOK}
 	})
 	defer server.close()
 
 	adapter := newTestAdapter(t, server.address)
-	if err := adapter.Ack(context.Background(), "chatting.egress.v1", "guid-1"); err != nil {
+	if err := adapter.Ack(context.Background(), "chatting.egress.v1", "guid-1", "receipt-1"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -154,14 +157,14 @@ func newTestAdapter(t *testing.T, address string) *Adapter {
 func newPickupPayloadServer(t *testing.T, guid string, content string) *fakeServer {
 	t.Helper()
 	return newFakeServer(t, func(request bbmbRequest) []byte {
-		if request.command != commandPickupMessage {
+		if request.command != commandPickupWithReceipt {
 			t.Fatalf("unexpected command: %d", request.command)
 		}
 		payload := []byte{statusOK}
 		payload = append(payload, writeString(guid)...)
 		payload = append(payload, writeString(content)...)
 		payload = append(payload, writeString(checksum(content))...)
-		return payload
+		return append(payload, writeString("receipt-1")...)
 	})
 }
 
@@ -245,7 +248,7 @@ func parseRequest(command byte, payload []byte) (bbmbRequest, error) {
 				return request, err
 			}
 		}
-	case commandPickupMessage:
+	case commandPickupWithReceipt:
 		if err := readNextString(); err != nil {
 			return request, err
 		}
@@ -257,8 +260,8 @@ func parseRequest(command byte, payload []byte) (bbmbRequest, error) {
 		if offset+4 <= len(payload) {
 			request.waitSeconds = int(binary.BigEndian.Uint32(payload[offset : offset+4]))
 		}
-	case commandDeleteMessage:
-		for range 2 {
+	case commandAcknowledge:
+		for range 3 {
 			if err := readNextString(); err != nil {
 				return request, err
 			}
@@ -359,4 +362,18 @@ func newStallingServer(t *testing.T) string {
 		}
 	}()
 	return listener.Addr().String()
+}
+
+func TestAckRejectsStaleReceipt(t *testing.T) {
+	server := newFakeServer(t, func(request bbmbRequest) []byte {
+		if request.command != 0x06 {
+			t.Errorf("unexpected acknowledgement command %d", request.command)
+		}
+		return []byte{statusNotFound}
+	})
+	defer server.close()
+	adapter := newTestAdapter(t, server.address)
+	if err := adapter.Ack(context.Background(), "jobs", "guid", "expired"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale ack: %v", err)
+	}
 }

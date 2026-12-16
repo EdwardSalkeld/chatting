@@ -63,14 +63,16 @@ class InboxCollector:
                 wait_seconds=1,
             )
         except InvalidPickedPayload as error:
-            self._quarantine(error.guid, error.reason, error.content)
+            self._quarantine(error.guid, error.receipt, error.reason, error.content)
             return True
         if picked is None:
             return False
         try:
             task_message = TaskQueueMessage.from_dict(picked.payload)
         except ValueError, TypeError, KeyError:
-            self._quarantine(picked.guid, "invalid_task", json.dumps(picked.payload))
+            self._quarantine(
+                picked.guid, picked.receipt, "invalid_task", json.dumps(picked.payload)
+            )
             return True
         metadata = task_message.envelope.reply_channel.metadata
         needs_triage = bool(
@@ -84,7 +86,7 @@ class InboxCollector:
         )
         # SQLite is the durable handoff point. A redelivered task is already
         # present, so it is equally safe to acknowledge without inserting again.
-        self.broker.ack(TASK_QUEUE_NAME, picked.guid)
+        self.broker.ack(TASK_QUEUE_NAME, picked.guid, picked.receipt)
         if inserted and not needs_triage:
             self.activity_monitor.record_task_received(task_message=task_message)
         if needs_triage:
@@ -118,10 +120,10 @@ class InboxCollector:
             self._triage_wake.wait(1.0)
             self._triage_wake.clear()
 
-    def _quarantine(self, guid: str, reason: str, content: str) -> None:
+    def _quarantine(self, guid: str, receipt: str, reason: str, content: str) -> None:
         self.store.quarantine_invalid_task(guid, reason, content)
         LOGGER.error("worker_inbox_quarantined guid=%s reason=%s", guid, reason)
-        self.broker.ack(TASK_QUEUE_NAME, guid)
+        self.broker.ack(TASK_QUEUE_NAME, guid, receipt)
 
     def _run(self) -> None:
         while not self._stop.is_set():

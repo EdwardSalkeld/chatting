@@ -69,7 +69,12 @@ class ParallelWorkerE2ETests(unittest.TestCase):
                 encoding="utf-8",
             )
             server = subprocess.Popen(
-                [server_bin, f"--port={port}", f"--metrics-port={metrics_port}"],
+                [
+                    server_bin,
+                    f"--port={port}",
+                    f"--metrics-port={metrics_port}",
+                    f"--db={root}/bbmb.db",
+                ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.PIPE,
                 text=True,

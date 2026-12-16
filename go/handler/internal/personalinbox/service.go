@@ -43,7 +43,7 @@ type Broker interface {
 	EnsureQueue(context.Context, string) error
 	PublishJSON(context.Context, string, map[string]any) (string, error)
 	PickupJSON(context.Context, string, int, int) (*bbmb.PickedMessage, error)
-	Ack(context.Context, string, string) error
+	Ack(context.Context, string, string, string) error
 }
 
 // Mailbox is the JMAP surface this workflow needs. Nothing here can send mail,
@@ -460,7 +460,7 @@ func (service *Service) results(ctx context.Context) error {
 				return err
 			}
 		}
-		if err := service.Broker.Ack(ctx, ResultsQueue, picked.GUID); err != nil {
+		if err := service.Broker.Ack(ctx, ResultsQueue, picked.GUID, picked.Receipt); err != nil {
 			return err
 		}
 	}

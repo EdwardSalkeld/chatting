@@ -188,7 +188,7 @@ def _process_one(
         diagnostics.mark_stage("invalid_task_publish")
         broker.publish_json(DEAD_QUEUE, {"guid": picked.guid, "reason": "invalid_task"})
         diagnostics.mark_stage("invalid_task_ack")
-        broker.ack(TASKS_QUEUE, picked.guid)
+        broker.ack(TASKS_QUEUE, picked.guid, picked.receipt)
         return True
     task_id, work = prepared
     fingerprint = hashlib.sha256(
@@ -309,7 +309,7 @@ def _process_one(
     diagnostics.mark_stage("result_publish")
     broker.publish_json(RESULTS_QUEUE, result)
     diagnostics.mark_stage("result_ack")
-    broker.ack(TASKS_QUEUE, picked.guid)
+    broker.ack(TASKS_QUEUE, picked.guid, picked.receipt)
     return True
 
 
