@@ -17,6 +17,19 @@ Use it as the source of truth for:
   conversation history
 - `bbmb-server` is only the transport layer between them
 
+## Delivery ownership
+
+The Python worker and Go handler use BBMB receipt pickup (0x05) and
+acknowledgement (0x06). Each delivery has its own receipt. Keep it with
+that delivery, including when quarantining malformed tasks. The GUID
+remains stable across deliveries and the existing SQLite inbox, recovery
+and deduplication steps still apply.
+
+Acknowledge with the queue, GUID and receipt after the durable handoff.
+A receipt works across connections and broker restarts until the original
+deadline. A not-found response means the lease expired, another worker owns
+the message or it was already removed. Never retry as a GUID-only delete.
+
 ## Queues
 
 Egress does not use BBMB — see [Egress transport](#egress-transport).
@@ -276,8 +289,8 @@ reminders carry their own `prompt_context`; reminders also add a fixed source in
 
 ### Worker
 
-- `poll_timeout_seconds`: how long the worker waits on `chatting.tasks.v1` before treating the
-  queue as empty.
+- `poll_timeout_seconds`: positive visibility timeout for a delivery on `chatting.tasks.v1`.
+  The collector long-polls for one second.
 - `sleep_seconds`: delay between empty polls.
 - `max_attempts`: retry budget before the task becomes a dead letter.
 - `codex_command`, `codex_working_dir`: shape the executor subprocess.

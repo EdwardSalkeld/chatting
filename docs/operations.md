@@ -7,7 +7,9 @@ Local development and CI use Python 3.14.x (`.python-version` and
 The worker has no third-party runtime dependencies; `uv.lock` pins the
 development and CI environment. The Go handler is compiled separately
 from `go/handler`. Run a compatible handler and worker together with a BBMB
-broker and configuration files supplied to each process.
+broker that supports delivery receipts (CI uses v15) and configuration files
+supplied to each process. Upgrade the broker before starting these clients.
+There is no fallback to GUID-only deletion.
 
 Set `db_path` to persistent storage in production. If omitted, the worker uses
 `chatting-worker-state.db` in the system temporary directory; executor helper
