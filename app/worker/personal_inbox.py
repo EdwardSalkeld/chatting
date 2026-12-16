@@ -28,6 +28,7 @@ from app.worker.owner_rules import load_rules
 from app.codex_usage import usage_sink
 from app.state import SQLiteStateStore
 from app.personal_inbox import (
+    CodexQuotaExhausted,
     DEAD_QUEUE,
     RESULTS_QUEUE,
     TASKS_QUEUE,
@@ -110,6 +111,13 @@ def process_one(
             rules_repo=rules_repo,
             store=store,
         )
+    except CodexQuotaExhausted:
+        LOGGER.warning(
+            "personal_inbox_quota_blocked kind=%s task_ref=%s retry=lease",
+            context.kind,
+            context.task_ref,
+        )
+        raise
     except Exception as error:
         reason, location = diagnostics.failure_details(error)
         LOGGER.error(
@@ -148,6 +156,10 @@ def _process_one(
     rules_repo: str = "",
     store: SQLiteStateStore | None = None,
 ) -> bool:
+    # Leave the jobs in BBMB while quota is unavailable. In particular, do
+    # not burn the per-email failure budget or perform Jev screening.
+    if store is not None and store.codex_quota_blocked():
+        return False
     # PDF rendering and two model calls can exceed the old two-minute lease.
     # Keep the result in one worker until it can be cached and acknowledged.
     picked = broker.pickup_json(TASKS_QUEUE, timeout_seconds=600, wait_seconds=1)
@@ -251,7 +263,26 @@ def _process_one(
             token = usage_sink.set(record_usage)
             try:
                 result = work()
+            except CodexQuotaExhausted:
+                if ledger_task:
+                    with cache:
+                        cache.execute(
+                            "UPDATE ledger_attempts SET attempts=MAX(attempts-1, 0) WHERE id=?",
+                            (task_id,),
+                        )
+                if store is not None:
+                    store.block_codex_quota()
+                raise
             except Exception as error:
+                # A quota poll can close the gate while a model call is in
+                # progress, even when the CLI's error is not recognisable.
+                if ledger_task and store is not None and store.codex_quota_blocked():
+                    with cache:
+                        cache.execute(
+                            "UPDATE ledger_attempts SET attempts=MAX(attempts-1, 0) WHERE id=?",
+                            (task_id,),
+                        )
+                    raise
                 if not ledger_task or attempts < LEDGER_MAX_ATTEMPTS:
                     raise
                 reason, location = diagnostics.failure_details(error)
@@ -322,7 +353,7 @@ class PersonalInboxCollector:
             self.broker.ensure_queue(queue)
         while not self._stop.is_set():
             try:
-                process_one(
+                processed = process_one(
                     self.broker,
                     self.cache,
                     jev_key=self.jev_key,
@@ -330,6 +361,12 @@ class PersonalInboxCollector:
                     rules_repo=self.rules_repo,
                     store=self.store,
                 )
+                if (
+                    not processed
+                    and self.store is not None
+                    and self.store.codex_quota_blocked()
+                ):
+                    self._stop.wait(15)
             except Exception:  # noqa: BLE001
                 # Never log request bodies, mail, credentials or URLs with
                 # tokens. An unacked task is leased for a later retry.

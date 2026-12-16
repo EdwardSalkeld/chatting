@@ -376,6 +376,14 @@ This applies to newly discovered mail; older messages are not replayed.
 The `ledger_publish` cycle step exposes extraction problems in the existing
 personal inbox health view.
 
+The inbox collector shares the worker's Codex quota gate. While quota is
+blocked, it leaves jobs in the broker without calling either model provider.
+A detected Codex usage limit, or a quota gate closing during a failed ledger
+attempt, does not consume the three-attempt extraction budget. When a fresh
+quota poll confirms availability, processing resumes; an already leased job
+may wait for its broker lease to expire. Other extraction failures remain
+bounded and produce a review notice after three attempts.
+
 `dry_run: true` records effects as previews instead of performing them, but
 still sends mail to the model providers. Setting it pauses pending live
 effects, and previews are never replayed when it is cleared. Clearing a folder

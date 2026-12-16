@@ -606,6 +606,10 @@ def codex_environment() -> dict[str, str]:
     return environment
 
 
+class CodexQuotaExhausted(Exception):
+    """A transient account usage limit; the captured output stays private."""
+
+
 def codex_structured(
     instructions: str,
     payload: Any,
@@ -650,6 +654,17 @@ def codex_structured(
             )
             output = completed.stdout
             if completed.returncode != 0:
+                failure = (completed.stdout + "\n" + completed.stderr).lower()
+                if any(
+                    marker in failure
+                    for marker in (
+                        "usagelimitexceeded",
+                        "usage_limit_exceeded",
+                        "usage_limit_reached",
+                        "you've hit your usage limit",
+                    )
+                ):
+                    raise CodexQuotaExhausted("codex quota exhausted")
                 raise ValueError("codex exited non-zero")
             raw = answer_path.read_text() if answer_path.exists() else ""
             if len(raw) > 1_000_000:

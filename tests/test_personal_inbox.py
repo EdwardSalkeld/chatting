@@ -543,6 +543,32 @@ class PersonalInboxBrokerTests(unittest.TestCase):
 
 
 class CodexInvocationTests(unittest.TestCase):
+    def test_codex_quota_failure_is_distinguished_without_exposing_output(self):
+        from app.personal_inbox import CodexQuotaExhausted
+
+        for stdout, stderr in [
+            ('{"error":"usageLimitExceeded"}', ""),
+            ("", "You've hit your usage limit PRIVATE"),
+        ]:
+            with (
+                self.subTest(stdout=bool(stdout)),
+                patch(
+                    "app.personal_inbox.subprocess.run",
+                    return_value=subprocess.CompletedProcess([], 1, stdout, stderr),
+                ),
+            ):
+                with self.assertRaises(CodexQuotaExhausted) as caught:
+                    codex_structured("prompt", {}, {}, model="test")
+                self.assertNotIn("PRIVATE", str(caught.exception))
+        with patch(
+            "app.personal_inbox.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                [], 1, "", "unrelated private error"
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "codex exited non-zero"):
+                codex_structured("prompt", {}, {}, model="test")
+
     def test_usage_storage_error_does_not_replace_model_result_or_failure(self):
         def failed_sink(_record):
             raise sqlite3.OperationalError("PRIVATE DATABASE DETAIL")
