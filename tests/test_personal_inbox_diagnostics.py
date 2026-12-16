@@ -31,7 +31,9 @@ def inbox():
         ],
     }
     broker = Mock()
-    broker.pickup_json.return_value = PickedMessage(guid="private-guid", payload=task)
+    broker.pickup_json.return_value = PickedMessage(
+        receipt="receipt-1", guid="private-guid", payload=task
+    )
     cache = sqlite3.connect(":memory:")
     cache.execute(
         "CREATE TABLE classifications (id TEXT PRIMARY KEY, fingerprint TEXT, result TEXT)"
@@ -62,7 +64,9 @@ def test_ledger_attempts_are_bounded_across_duplicate_deliveries_and_restarts(tm
             "incomplete": False,
         },
     }
-    broker.pickup_json.return_value = PickedMessage(guid="first", payload=task)
+    broker.pickup_json.return_value = PickedMessage(
+        receipt="receipt-1", guid="first", payload=task
+    )
     with patch(
         "app.worker.personal_inbox.extract_ledger", side_effect=ValueError("private")
     ) as model:
@@ -72,7 +76,9 @@ def test_ledger_attempts_are_bounded_across_duplicate_deliveries_and_restarts(tm
         cache.close()
         cache = open_cache(path)
         inbox = (broker, cache)
-        broker.pickup_json.return_value = PickedMessage(guid="duplicate", payload=task)
+        broker.pickup_json.return_value = PickedMessage(
+            receipt="receipt-1", guid="duplicate", payload=task
+        )
         assert run(inbox)
         # A duplicate is served from the persisted result, including after a
         # collector restart, without another model invocation.
@@ -80,7 +86,9 @@ def test_ledger_attempts_are_bounded_across_duplicate_deliveries_and_restarts(tm
         # A changed payload has a different cache fingerprint, but the same
         # email must still retain its exhausted attempt budget.
         changed = {**task, "mail": {**task["mail"], "body": "Paid £5.00"}}
-        broker.pickup_json.return_value = PickedMessage(guid="changed", payload=changed)
+        broker.pickup_json.return_value = PickedMessage(
+            receipt="receipt-1", guid="changed", payload=changed
+        )
         assert run(inbox)
         assert model.call_count == 3
         result = broker.publish_json.call_args.args[1]
@@ -103,7 +111,9 @@ def test_ledger_crashes_consume_attempt_budget(inbox):
             "incomplete": False,
         },
     }
-    broker.pickup_json.return_value = PickedMessage(guid="first", payload=task)
+    broker.pickup_json.return_value = PickedMessage(
+        receipt="receipt-1", guid="first", payload=task
+    )
     with patch(
         "app.worker.personal_inbox.extract_ledger", side_effect=KeyboardInterrupt
     ) as model:
@@ -131,7 +141,9 @@ def test_quota_failure_pauses_inbox_without_spending_budget_and_recovers(tmp_pat
             "incomplete": False,
         },
     }
-    broker.pickup_json.return_value = PickedMessage(guid="guid", payload=task)
+    broker.pickup_json.return_value = PickedMessage(
+        receipt="receipt-1", guid="guid", payload=task
+    )
 
     def process():
         return process_one(
@@ -202,7 +214,9 @@ def test_gate_closing_during_unrecognised_failure_preserves_budget(tmp_path):
             "incomplete": False,
         },
     }
-    broker.pickup_json.return_value = PickedMessage(guid="guid", payload=task)
+    broker.pickup_json.return_value = PickedMessage(
+        receipt="receipt-1", guid="guid", payload=task
+    )
 
     def fails_after_poll(*args, **kwargs):
         store.block_codex_quota()

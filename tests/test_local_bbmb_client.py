@@ -6,6 +6,7 @@ import unittest
 
 from app.broker.bbmb_client import BBMBQueueAdapter, BrokerOperationError
 from app.broker.local_bbmb_client import (
+    BBMBError,
     BrokerTimeoutError,
     Client,
     QueueEmptyError,
@@ -79,17 +80,18 @@ class LocalBBMBClientTests(unittest.TestCase):
             connection, _ = listener.accept()
             connection.close()
 
-    def test_ensure_queue_add_pickup_delete_round_trip(self) -> None:
+    def test_ensure_queue_add_pickup_ack_round_trip(self) -> None:
         ensure_response = _frame(0x01, struct.pack("B", 0x00))
         add_response = _frame(0x02, struct.pack("B", 0x00) + _encode_string("guid-1"))
         pickup_response = _frame(
-            0x03,
+            0x05,
             struct.pack("B", 0x00)
             + _encode_string("guid-1")
             + _encode_string('{"hello":"world"}')
-            + _encode_string("checksum"),
+            + _encode_string("checksum")
+            + _encode_string("receipt-1"),
         )
-        delete_response = _frame(0x04, struct.pack("B", 0x00))
+        ack_response = _frame(0x06, struct.pack("B", 0x00))
 
         fake_socket = _FakeSocket(
             responses=[
@@ -97,7 +99,7 @@ class LocalBBMBClientTests(unittest.TestCase):
                 ensure_response[3:],
                 add_response,
                 pickup_response,
-                delete_response,
+                ack_response,
             ]
         )
 
@@ -109,17 +111,35 @@ class LocalBBMBClientTests(unittest.TestCase):
             client.ensure_queue("chatting.tasks.v1")
             guid = client.add_message("chatting.tasks.v1", '{"hello":"world"}')
             msg = client.pickup_message("chatting.tasks.v1", timeout_seconds=5)
-            client.delete_message("chatting.tasks.v1", "guid-1")
+            client.acknowledge("chatting.tasks.v1", msg.guid, msg.receipt)
 
         self.assertEqual(guid, "guid-1")
         self.assertEqual(msg.guid, "guid-1")
         self.assertEqual(msg.content, '{"hello":"world"}')
         self.assertEqual(fake_socket.connected_to, ("127.0.0.1", 9876))
         self.assertEqual(len(fake_socket.sent), 4)
+        self.assertEqual(
+            fake_socket.sent[-1],
+            _frame(
+                0x06,
+                _encode_string("chatting.tasks.v1")
+                + _encode_string("guid-1")
+                + _encode_string("receipt-1"),
+            ),
+        )
         self.assertEqual(fake_socket.closed, True)
 
+    def test_pickup_requires_a_nonempty_receipt(self):
+        body = b"\x00" + b"".join(map(_encode_string, ("guid", "job", "checksum")))
+        for suffix in (b"", _encode_string("")):
+            sock = _FakeSocket([_frame(0x05, body + suffix)])
+            with Client("localhost", socket_factory=lambda: sock) as client:
+                with self.assertRaises(BBMBError):
+                    client.pickup_message("jobs")
+                self.assertEqual(len(sock.sent), 1)
+
     def test_pickup_payload_includes_wait_seconds_when_configured(self) -> None:
-        pickup_empty_response = _frame(0x03, struct.pack("B", 0x01))
+        pickup_empty_response = _frame(0x05, struct.pack("B", 0x01))
         fake_socket = _FakeSocket(responses=[pickup_empty_response])
         client = Client(
             address="127.0.0.1:9876",
@@ -137,7 +157,7 @@ class LocalBBMBClientTests(unittest.TestCase):
             + struct.pack(">I", 5)
             + struct.pack(">I", 4)
         )
-        expected_frame = _frame(0x03, expected_payload)
+        expected_frame = _frame(0x05, expected_payload)
         self.assertEqual(fake_socket.sent, [expected_frame])
 
 
@@ -192,7 +212,7 @@ class LocalBBMBClientTimeoutTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 2.0)
 
     def test_pickup_timeout_covers_the_broker_wait(self) -> None:
-        server = _LocalServer(reply=_frame(0x03, struct.pack("B", 0x01)), delay=0.3)
+        server = _LocalServer(reply=_frame(0x05, struct.pack("B", 0x01)), delay=0.3)
         self.addCleanup(server.close)
         client = Client(address=server.address, io_timeout_seconds=0.1)
 

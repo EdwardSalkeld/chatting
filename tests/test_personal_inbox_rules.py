@@ -165,7 +165,7 @@ class RulesRuntimeTests(unittest.TestCase):
 
         class Broker:
             def pickup_json(self, *args, **kwargs):
-                return PickedMessage(guid="g", payload=mail_task())
+                return PickedMessage(receipt="receipt-1", guid="g", payload=mail_task())
 
             def publish_json(self, *args):
                 pass

@@ -147,8 +147,8 @@ class NotificationTriageTests(unittest.TestCase):
         unrelated = _telegram_task(2, target="another-chat")
         broker = Mock()
         broker.pickup_json.side_effect = [
-            PickedMessage(guid="1", payload=first.to_dict()),
-            PickedMessage(guid="2", payload=unrelated.to_dict()),
+            PickedMessage(receipt="receipt-1", guid="1", payload=first.to_dict()),
+            PickedMessage(receipt="receipt-1", guid="2", payload=unrelated.to_dict()),
         ]
         store = SQLiteStateStore(self.path + ".worker")
         triage = Mock()
@@ -179,7 +179,7 @@ class NotificationTriageTests(unittest.TestCase):
 
         broker = Mock()
         broker.pickup_json.return_value = PickedMessage(
-            guid="1", payload=task().to_dict()
+            receipt="receipt-1", guid="1", payload=task().to_dict()
         )
         store = SQLiteStateStore(self.path + ".worker")
         collector = InboxCollector(
@@ -203,8 +203,8 @@ class NotificationTriageTests(unittest.TestCase):
         first, later = task(), _telegram_task(2)
         broker = Mock()
         broker.pickup_json.side_effect = [
-            PickedMessage(guid="1", payload=first.to_dict()),
-            PickedMessage(guid="2", payload=later.to_dict()),
+            PickedMessage(receipt="receipt-1", guid="1", payload=first.to_dict()),
+            PickedMessage(receipt="receipt-1", guid="2", payload=later.to_dict()),
         ]
         store = SQLiteStateStore(self.path + ".worker")
         triage = Mock()
@@ -229,7 +229,7 @@ class NotificationTriageTests(unittest.TestCase):
 
         broker = Mock()
         broker.pickup_json.return_value = PickedMessage(
-            guid="1", payload=task().to_dict()
+            receipt="receipt-1", guid="1", payload=task().to_dict()
         )
         store = SQLiteStateStore(self.path + ".worker")
         collector = InboxCollector(
@@ -253,7 +253,7 @@ class NotificationTriageTests(unittest.TestCase):
         db_path = self.path + ".worker"
         broker = Mock()
         broker.pickup_json.return_value = PickedMessage(
-            guid="1", payload=task().to_dict()
+            receipt="receipt-1", guid="1", payload=task().to_dict()
         )
         store = SQLiteStateStore(db_path)
         collector = InboxCollector(
@@ -282,9 +282,11 @@ class NotificationTriageTests(unittest.TestCase):
         from unittest.mock import Mock
 
         broker = Mock()
-        broker.pickup_json.return_value = PickedMessage(
-            guid="guid", payload=task().to_dict()
-        )
+        payload = task().to_dict()
+        broker.pickup_json.side_effect = [
+            PickedMessage(receipt=receipt, guid="guid", payload=payload)
+            for receipt in ("first", "second")
+        ]
         broker.ack.side_effect = [OSError("lost ack"), None]
         store = SQLiteStateStore(self.path + ".worker")
         collector = InboxCollector(
@@ -293,6 +295,9 @@ class NotificationTriageTests(unittest.TestCase):
         with self.assertRaises(OSError):
             collector.collect_once()
         self.assertTrue(collector.collect_once())
+        self.assertEqual(
+            [c.args[-1] for c in broker.ack.call_args_list], ["first", "second"]
+        )
         self.assertTrue(collector.triage_once())
         self.assertIsNone(store.claim_next_inbox_task())
         self.assertEqual(self.post.call_count, 1)
@@ -309,7 +314,7 @@ class NotificationTriageTests(unittest.TestCase):
         suppressed = task()
         broker = Mock()
         broker.pickup_json.return_value = PickedMessage(
-            guid="guid", payload=suppressed.to_dict()
+            receipt="receipt-1", guid="guid", payload=suppressed.to_dict()
         )
         store = SQLiteStateStore(self.path + ".worker")
         monitor = WorkerActivityMonitor(store=store)

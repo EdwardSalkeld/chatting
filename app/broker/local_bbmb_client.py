@@ -19,7 +19,7 @@ class QueueEmptyError(BBMBError):
 
 
 class NotFoundError(BBMBError):
-    """Raised when delete references an unknown message GUID."""
+    """Raised when a delivery has expired, changed hands or been removed."""
 
 
 class InvalidChecksumError(BBMBError):
@@ -41,8 +41,8 @@ class BrokerTimeoutError(BBMBError):
 class _CommandType:
     ENSURE_QUEUE = 0x01
     ADD_MESSAGE = 0x02
-    PICKUP_MESSAGE = 0x03
-    DELETE_MESSAGE = 0x04
+    PICKUP_WITH_RECEIPT = 0x05
+    ACKNOWLEDGE = 0x06
 
 
 class _StatusCode:
@@ -66,6 +66,7 @@ class Message:
     guid: str
     content: str
     checksum: str
+    receipt: str
 
 
 class Client:
@@ -158,13 +159,15 @@ class Client:
         timeout_seconds: int = 30,
         wait_seconds: int = 0,
     ) -> Message:
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
         payload = _write_string(queue_name)
         payload += struct.pack(">I", timeout_seconds)
         if wait_seconds > 0:
             payload += struct.pack(">I", wait_seconds)
 
         response_payload = self._round_trip(
-            _CommandType.PICKUP_MESSAGE, payload, broker_wait_seconds=wait_seconds
+            _CommandType.PICKUP_WITH_RECEIPT, payload, broker_wait_seconds=wait_seconds
         )
         status = struct.unpack("B", response_payload[:1])[0]
 
@@ -172,28 +175,35 @@ class Client:
             offset = 1
             guid, offset = _read_string(response_payload, offset)
             content, offset = _read_string(response_payload, offset)
-            checksum, _ = _read_string(response_payload, offset)
-            return Message(guid=guid, content=content, checksum=checksum)
+            checksum, offset = _read_string(response_payload, offset)
+            receipt, _ = _read_string(response_payload, offset)
+            if not receipt:
+                raise BBMBError("missing pickup receipt")
+            return Message(
+                guid=guid, content=content, checksum=checksum, receipt=receipt
+            )
         if status == _StatusCode.EMPTY_QUEUE:
             raise QueueEmptyError("queue is empty")
         if status == _StatusCode.INTERNAL_ERROR:
             raise ServerError("server internal error")
         raise BBMBError(f"pickup_message_failed_status:{status}")
 
-    def delete_message(self, queue_name: str, guid: str) -> None:
+    def acknowledge(self, queue_name: str, guid: str, receipt: str) -> None:
+        if not receipt:
+            raise ValueError("receipt is required")
         payload = _write_string(queue_name)
-        payload += _write_string(guid)
+        payload += _write_string(guid) + _write_string(receipt)
 
-        response_payload = self._round_trip(_CommandType.DELETE_MESSAGE, payload)
+        response_payload = self._round_trip(_CommandType.ACKNOWLEDGE, payload)
         status = struct.unpack("B", response_payload[:1])[0]
 
         if status == _StatusCode.OK:
             return
         if status == _StatusCode.NOT_FOUND:
-            raise NotFoundError("message not found")
+            raise NotFoundError("delivery expired, reassigned or already removed")
         if status == _StatusCode.INTERNAL_ERROR:
             raise ServerError("server internal error")
-        raise BBMBError(f"delete_message_failed_status:{status}")
+        raise BBMBError(f"acknowledge_failed_status:{status}")
 
     def _round_trip(
         self, command_type: int, payload: bytes, *, broker_wait_seconds: int = 0

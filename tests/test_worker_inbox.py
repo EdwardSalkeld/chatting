@@ -221,16 +221,18 @@ class WorkerInboxTests(unittest.TestCase):
             def __init__(self, store: SQLiteStateStore, task: TaskQueueMessage) -> None:
                 self.store = store
                 self.task = task
-                self.acks: list[tuple[str, str]] = []
+                self.acks: list[tuple[str, str, str]] = []
 
             def pickup_json(self, queue_name, *, timeout_seconds, wait_seconds):
                 del queue_name, timeout_seconds, wait_seconds
-                return PickedMessage(guid="guid-1", payload=self.task.to_dict())
+                return PickedMessage(
+                    receipt="receipt-1", guid="guid-1", payload=self.task.to_dict()
+                )
 
-            def ack(self, queue_name, guid):
+            def ack(self, queue_name, guid, receipt):
                 # The durable row must exist before transport ownership ends.
                 self.assert_staged()
-                self.acks.append((queue_name, guid))
+                self.acks.append((queue_name, guid, receipt))
 
             def assert_staged(self):
                 assert self.store.get_inbox_task(task_id=self.task.task_id) is not None
@@ -246,7 +248,7 @@ class WorkerInboxTests(unittest.TestCase):
         )
 
         self.assertTrue(collector.collect_once())
-        self.assertEqual(broker.acks, [("chatting.tasks.v1", "guid-1")])
+        self.assertEqual(broker.acks, [("chatting.tasks.v1", "guid-1", "receipt-1")])
 
     def test_invalid_broker_payload_is_quarantined_before_ack_and_deduplicated(self):
         class InvalidBroker:
@@ -254,14 +256,19 @@ class WorkerInboxTests(unittest.TestCase):
                 self.acks = []
 
             def pickup_json(self, *_args, **_kwargs):
-                raise InvalidPickedPayload("bad-guid", "{broken", "invalid_json")
+                raise InvalidPickedPayload(
+                    "bad-guid",
+                    f"receipt-{len(self.acks) + 1}",
+                    "{broken",
+                    "invalid_json",
+                )
 
-            def ack(self, queue, guid):
+            def ack(self, queue, guid, receipt):
                 with sqlite3.connect(store.db_path) as db:
                     assert db.execute(
                         "SELECT content FROM invalid_broker_tasks WHERE guid=?", (guid,)
                     ).fetchone() == ("{broken",)
-                self.acks.append((queue, guid))
+                self.acks.append((queue, guid, receipt))
 
         store = self.store
         broker = InvalidBroker()
@@ -277,15 +284,17 @@ class WorkerInboxTests(unittest.TestCase):
             self.assertEqual(
                 db.execute("SELECT count(*) FROM invalid_broker_tasks").fetchone()[0], 1
             )
-        self.assertEqual(len(broker.acks), 2)
+        self.assertEqual([ack[2] for ack in broker.acks], ["receipt-1", "receipt-2"])
 
     def test_schema_invalid_task_is_quarantined(self):
         class InvalidBroker:
             def pickup_json(self, *_args, **_kwargs):
-                return PickedMessage(guid="bad-shape", payload={"wrong": True})
+                return PickedMessage(
+                    receipt="receipt-1", guid="bad-shape", payload={"wrong": True}
+                )
 
-            def ack(self, _queue, guid):
-                self.acked = guid
+            def ack(self, _queue, guid, receipt):
+                self.acked = guid, receipt
 
         broker = InvalidBroker()
         collector = InboxCollector(
@@ -295,7 +304,7 @@ class WorkerInboxTests(unittest.TestCase):
             pickup_timeout_seconds=20,
         )
         self.assertTrue(collector.collect_once())
-        self.assertEqual(broker.acked, "bad-shape")
+        self.assertEqual(broker.acked, ("bad-shape", "receipt-1"))
         with sqlite3.connect(self.store.db_path) as db:
             self.assertEqual(
                 db.execute(
@@ -309,7 +318,9 @@ class WorkerInboxTests(unittest.TestCase):
             acked = False
 
             def pickup_json(self, *_args, **_kwargs):
-                raise InvalidPickedPayload("bad-guid", "{}", "object_required")
+                raise InvalidPickedPayload(
+                    "bad-guid", "receipt-1", "{}", "object_required"
+                )
 
             def ack(self, *_args):
                 self.acked = True

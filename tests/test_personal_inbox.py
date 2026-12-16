@@ -511,7 +511,7 @@ class PersonalInboxBrokerTests(unittest.TestCase):
                 first = broker.pickup_json(RESULTS_QUEUE, timeout_seconds=30)
                 self.assertIsNotNone(first)
                 self.assertEqual(first.payload["classification"]["category"], "order")
-                broker.ack(RESULTS_QUEUE, first.guid)
+                broker.ack(RESULTS_QUEUE, first.guid, first.receipt)
                 broker.publish_json(TASKS_QUEUE, mail_task())
                 cache = sqlite3.connect(cache_path)
                 try:
@@ -709,7 +709,7 @@ class WorkerCacheTests(unittest.TestCase):
 
             def pickup_json(self, queue, **kwargs):
                 return (
-                    PickedMessage(guid="g", payload=task)
+                    PickedMessage(receipt="receipt-1", guid="g", payload=task)
                     if queue == TASKS_QUEUE
                     else None
                 )
@@ -717,7 +717,7 @@ class WorkerCacheTests(unittest.TestCase):
             def publish_json(self, queue, payload):
                 self.published.append((queue, payload))
 
-            def ack(self, queue, guid):
+            def ack(self, queue, guid, receipt):
                 pass
 
         broker = Broker()
