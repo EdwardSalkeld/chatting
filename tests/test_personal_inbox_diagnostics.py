@@ -3,12 +3,15 @@ import logging
 import sqlite3
 import subprocess
 import urllib.error
+import time
 from unittest.mock import Mock, patch
 
 import pytest
 
 from app.broker.bbmb_client import PickedMessage
 from app import personal_inbox_diagnostics as diagnostics
+from app.personal_inbox import CodexQuotaExhausted
+from app.state import SQLiteStateStore
 from app.worker.personal_inbox import open_cache, process_one
 
 
@@ -110,6 +113,117 @@ def test_ledger_crashes_consume_attempt_budget(inbox):
         assert run(inbox)
         assert model.call_count == 3
         assert broker.publish_json.call_args.args[1]["ledger_review"] is True
+
+
+def test_quota_failure_pauses_inbox_without_spending_budget_and_recovers(tmp_path):
+    store = SQLiteStateStore(str(tmp_path / "worker.db"))
+    cache = open_cache(str(tmp_path / "cache.db"))
+    broker = Mock()
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "quota-mail",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "Shop",
+            "subject": "Receipt",
+            "date": "",
+            "body": "Paid £5",
+            "incomplete": False,
+        },
+    }
+    broker.pickup_json.return_value = PickedMessage(guid="guid", payload=task)
+
+    def process():
+        return process_one(
+            broker, cache, jev_key="test", summary_model="model", store=store
+        )
+
+    with patch(
+        "app.worker.personal_inbox.extract_ledger",
+        side_effect=ValueError("other failure"),
+    ):
+        for _ in range(2):
+            with pytest.raises(ValueError):
+                process()
+    broker.pickup_json.reset_mock()
+    with patch(
+        "app.worker.personal_inbox.extract_ledger",
+        side_effect=CodexQuotaExhausted("private"),
+    ) as extract:
+        with pytest.raises(CodexQuotaExhausted):
+            process()
+        assert store.codex_quota_blocked()
+        assert (
+            cache.execute(
+                "SELECT attempts FROM ledger_attempts WHERE id=?",
+                ("ledger:quota-mail",),
+            ).fetchone()[0]
+            == 2
+        )
+        assert not process()
+        assert extract.call_count == 1
+        assert broker.pickup_json.call_count == 1
+        broker.ack.assert_not_called()
+        broker.publish_json.assert_not_called()
+        # An old successful observation must not override the newer failure.
+        store.record_codex_quota({"ordinary_usage_allowed": True, "windows": []}, 0)
+        assert not process()
+    store.record_codex_quota(
+        {"ordinary_usage_allowed": True, "windows": []}, time.time() + 1
+    )
+    result = {
+        "kind": "personal_inbox.ledger_result.v1",
+        "message_id": "quota-mail",
+        "relevant": True,
+        "fields": {"amount": "5.00"},
+    }
+    with patch(
+        "app.worker.personal_inbox.extract_ledger", return_value=result
+    ) as extract:
+        assert process()
+        assert extract.call_count == 1
+        assert broker.publish_json.call_args.args[1] == result
+    cache.close()
+
+
+def test_gate_closing_during_unrecognised_failure_preserves_budget(tmp_path):
+    store = SQLiteStateStore(str(tmp_path / "worker.db"))
+    cache = open_cache(str(tmp_path / "cache.db"))
+    broker = Mock()
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "race",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "Shop",
+            "subject": "Receipt",
+            "date": "",
+            "body": "Paid £5",
+            "incomplete": False,
+        },
+    }
+    broker.pickup_json.return_value = PickedMessage(guid="guid", payload=task)
+
+    def fails_after_poll(*args, **kwargs):
+        store.block_codex_quota()
+        raise ValueError("codex exited non-zero")
+
+    with patch(
+        "app.worker.personal_inbox.extract_ledger", side_effect=fails_after_poll
+    ):
+        with pytest.raises(ValueError):
+            process_one(
+                broker, cache, jev_key="test", summary_model="model", store=store
+            )
+    assert (
+        cache.execute(
+            "SELECT attempts FROM ledger_attempts WHERE id=?", ("ledger:race",)
+        ).fetchone()[0]
+        == 0
+    )
+    broker.publish_json.assert_not_called()
+    broker.ack.assert_not_called()
+    cache.close()
 
 
 def test_digest_validation_failure_has_safe_reason_and_source(inbox, caplog):
