@@ -30,7 +30,7 @@ from app.worker.activity import (
 )
 from app.worker.executor import CodexExecutor, Executor
 from app.state import SQLiteStateStore
-from app.worker.inbox import InboxCollector
+from app.worker.inbox import HEARTBEATS, InboxCollector
 from app.worker.notification_triage import (
     from_environment as notification_triage_from_environment,
 )
@@ -332,12 +332,14 @@ def main() -> int:
     )
     broker = BBMBQueueAdapter(address=bbmb_address)
     broker.ensure_queue(TASK_QUEUE_NAME)
+    broker.ensure_queue(HEARTBEATS)
 
     collector = InboxCollector(
         broker=broker,
         store=store,
         activity_monitor=activity_monitor,
-        pickup_timeout_seconds=poll_timeout_seconds,
+        pickup_timeout_seconds=max(20, poll_timeout_seconds),
+        capacity=executor_pool_size + 1,
         notification_triage=notification_triage_from_environment(db_path),
     )
     collector.start()

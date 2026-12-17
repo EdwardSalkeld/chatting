@@ -768,7 +768,7 @@ func (store *Store) CleanupTelegramAttachments(ctx context.Context, attachmentRo
 		WHERE deleted_at IS NULL
 		  AND (
 			(eligible_after IS NOT NULL AND eligible_after <= ?)
-			OR created_at <= ?
+			OR (created_at <= ? AND NOT EXISTS (SELECT 1 FROM task_ledger WHERE task_ledger.task_id=telegram_attachment_ledger.task_id))
 		  )
 		ORDER BY created_at ASC`,
 		formatTimestamp(notAfter),
@@ -916,6 +916,13 @@ func (store *Store) MarkSeen(ctx context.Context, source string, dedupeKey strin
 	return err
 }
 
+// OldestOpenTaskAge includes work waiting in BBMB, running and awaiting completion.
+func (store *Store) OldestOpenTaskAge(ctx context.Context) (float64, error) {
+	var age float64
+	err := store.db.QueryRowContext(ctx, `SELECT max(0,coalesce((julianday('now')-julianday(min(created_at)))*86400,0)) FROM task_ledger`).Scan(&age)
+	return age, err
+}
+
 func (store *Store) RecordTask(ctx context.Context, taskMessage contracts.TaskQueueMessage) error {
 	if err := taskMessage.Validate(); err != nil {
 		return err
@@ -924,40 +931,14 @@ func (store *Store) RecordTask(ctx context.Context, taskMessage contracts.TaskQu
 	if err != nil {
 		return err
 	}
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer rollbackUnlessCommitted(tx)
-
-	if _, err := tx.ExecContext(
-		ctx,
-		`DELETE FROM completed_task_ledger WHERE task_id = ?`,
-		taskMessage.TaskID,
-	); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT OR REPLACE INTO task_ledger (
-			task_id,
-			envelope_id,
-			trace_id,
-			task_payload_json,
-			created_at,
-			work_item_id
-		)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		taskMessage.TaskID,
-		taskMessage.Envelope.ID,
-		taskMessage.TraceID,
-		string(payload),
-		formatTimestamp(time.Now()),
-		taskMessage.WorkItemID,
-	); err != nil {
-		return err
-	}
-	return tx.Commit()
+	// Publication can succeed even if its reply is lost. A replay must
+	// neither reopen completed work nor reset the age of an outstanding task.
+	_, err = store.db.ExecContext(ctx, `INSERT OR IGNORE INTO task_ledger
+        (task_id,envelope_id,trace_id,task_payload_json,created_at,work_item_id)
+        SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM completed_task_ledger WHERE task_id=?)`,
+		taskMessage.TaskID, taskMessage.Envelope.ID, taskMessage.TraceID, string(payload),
+		formatTimestamp(time.Now()), taskMessage.WorkItemID, taskMessage.TaskID)
+	return err
 }
 
 func (store *Store) GetTask(ctx context.Context, taskID string) (*TaskLedgerRecord, error) {

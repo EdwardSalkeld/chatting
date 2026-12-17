@@ -163,7 +163,7 @@ def _process_one(
     # PDF rendering and two model calls can exceed the old two-minute lease.
     # Keep the result in one worker until it can be cached and acknowledged.
     picked = broker.pickup_json(TASKS_QUEUE, timeout_seconds=600, wait_seconds=1)
-    if picked is None:
+    if picked is None or (store is not None and store.codex_quota_blocked()):
         return False
     diagnostics.identify(picked.payload)
     diagnostics.mark_stage("validate_task")

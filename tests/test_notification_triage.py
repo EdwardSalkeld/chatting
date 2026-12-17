@@ -164,7 +164,7 @@ class NotificationTriageTests(unittest.TestCase):
             self.assertTrue(collector.collect_once())
             claimed = store.claim_next_inbox_task()
             self.assertEqual(claimed.task_message.task_id, unrelated.task_id)
-            self.assertEqual(broker.ack.call_count, 2)
+            broker.ack.assert_not_called()
         finally:
             release.set()
             thread.join(3)
@@ -292,13 +292,15 @@ class NotificationTriageTests(unittest.TestCase):
         collector = InboxCollector(
             broker, store, WorkerActivityMonitor(store=store), 1, self.triage()
         )
-        with self.assertRaises(OSError):
-            collector.collect_once()
         self.assertTrue(collector.collect_once())
+        self.assertTrue(collector.triage_once())
+        collector.acknowledge_completed()
+        self.assertTrue(collector.collect_once())
+        collector.acknowledge_completed()
         self.assertEqual(
             [c.args[-1] for c in broker.ack.call_args_list], ["first", "second"]
         )
-        self.assertTrue(collector.triage_once())
+        self.assertFalse(collector.triage_once())
         self.assertIsNone(store.claim_next_inbox_task())
         self.assertEqual(self.post.call_count, 1)
         self.assertEqual(len(store.list_replayable_egress_outbox_events()), 1)

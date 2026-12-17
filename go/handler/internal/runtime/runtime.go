@@ -15,7 +15,8 @@ import (
 )
 
 const (
-	TaskQueueName = "chatting.tasks.v1"
+	TaskQueueName      = "chatting.tasks.v1"
+	HeartbeatQueueName = "chatting.heartbeats.v1"
 	// Attachments a task never claimed are reclaimed after this long.
 	telegramAttachmentMaxAge = 30 * 24 * time.Hour
 )
@@ -210,7 +211,11 @@ func (runner *Runner) PublishIngress(ctx context.Context) (int, error) {
 			if err != nil {
 				return published, err
 			}
-			if _, err := runner.broker.PublishJSON(ctx, TaskQueueName, payload); err != nil {
+			queue := TaskQueueName
+			if envelope.Source == "internal" && envelope.ReplyChannel.Type == "internal" && envelope.ReplyChannel.Target == "heartbeat" {
+				queue = HeartbeatQueueName
+			}
+			if _, err := runner.broker.PublishJSON(ctx, queue, payload); err != nil {
 				return published, err
 			}
 			if err := runner.ingressState.MarkSeen(ctx, envelope.Source, envelope.DedupeKey); err != nil {

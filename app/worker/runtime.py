@@ -65,7 +65,7 @@ def process_task_message(
                 context,
                 task_instructions=[
                     *context.task_instructions,
-                    "A previous attempt was interrupted by the Codex usage limit. Review earlier context and actual external state before continuing; do not repeat completed side effects.",
+                    "A previous attempt was interrupted. Review earlier context and actual external state before continuing; do not repeat completed side effects.",
                 ],
             ),
         )
@@ -248,7 +248,9 @@ def process_task_message(
             ):
                 store.park_codex_quota_task(task_message.task_id)
                 quota_retry_safe = (
-                    published_incremental_reply_count == 0
+                    attempt == 1
+                    and executor_launch_count == 1
+                    and published_incremental_reply_count == 0
                     and escalation_reason is None
                     and not used_supervised_recovery
                     and _quota_failed_before_tools(execution_result.stdout)

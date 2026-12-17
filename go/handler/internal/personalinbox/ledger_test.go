@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLedgerPerformerUsesOnlyConfiguredEndpointAndToken(t *testing.T) {
@@ -389,11 +390,13 @@ func TestLedgerOnlyPublishesEligibleNewMessages(t *testing.T) {
 	if broker.publications[TasksQueue] != 1 || broker.queues[TasksQueue][0].Payload["message_id"] != "new" {
 		t.Fatal("unexpected historical extraction")
 	}
+	later := service.Now().Add(15 * time.Minute)
+	service.Now = func() time.Time { return later }
 	if err := service.publishLedger(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if broker.publications[TasksQueue] != 1 {
-		t.Fatal("republished before retry interval")
+		t.Fatal("republished a confirmed extraction")
 	}
 }
 

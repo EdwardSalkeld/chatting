@@ -131,7 +131,10 @@ If the server can no longer calculate changes from the stored state it reports
 arrived during the gap is not ingested; inspect the inbox directly.
 
 Already-persisted tasks continue while the mail server is down, and
-classification requests without a result are republished after ten minutes. The
+classification, ledger and digest requests are published once on confirmation.
+Unconfirmed sends retry with stable IDs. A missing classification or ledger
+result raises a warning after twenty minutes. Check quota and the invalid queue
+before intervening. The
 worker caches model output before publication; an ACK failure replays that
 cached response. The handler accepts only the first valid classification per
 message. Unknown/invalid messages go to `chatting.personal-inbox.invalid.v1`.

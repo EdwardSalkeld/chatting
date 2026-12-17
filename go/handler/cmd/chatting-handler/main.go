@@ -149,6 +149,7 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 	}
 	metricRecorder := metrics.New(time.Time{}, nil)
 	metricRecorder.SetSQLitePath(config.DBPath)
+	metricRecorder.OldestOpenTaskAge = store.OldestOpenTaskAge
 	connectors := []handlerruntime.Connector{heartbeat.New(nil)}
 	var secretService *secrets.Service
 	if config.SecretsWorkspaceRoot != "" || config.SecretsPublicBaseURL != "" {

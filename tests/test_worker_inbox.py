@@ -1,7 +1,7 @@
 import tempfile
 import sqlite3
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -54,6 +54,49 @@ class WorkerInboxTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.db_path = str(Path(tmp.name) / "worker.db")
         self.store = SQLiteStateStore(self.db_path)
+
+    def test_uncertain_pickup_blocks_overtaking_even_after_restart(self):
+        broker = Mock()
+        broker.pickup_json.side_effect = TimeoutError()
+
+        def collector():
+            store = SQLiteStateStore(self.db_path)
+            return InboxCollector(broker, store, WorkerActivityMonitor(store=store), 20)
+
+        with self.assertRaises(TimeoutError):
+            collector().collect_once()
+        self.assertFalse(collector().collect_once())
+        broker.pickup_json.assert_called_once()
+
+    def test_legacy_staged_work_precedes_new_leases_and_abandoned_work_needs_review(
+        self,
+    ):
+        first, second = _telegram_task(1), _telegram_task(2)
+        self.store.stage_inbox_task(first, broker_guid="previously-acked")
+        broker = Mock()
+        broker.pickup_json.return_value = PickedMessage(
+            guid="new", receipt="r", payload=second.to_dict()
+        )
+        collector = InboxCollector(
+            broker, self.store, WorkerActivityMonitor(store=self.store), 20, capacity=1
+        )
+        self.assertTrue(collector.collect_once())
+        self.assertFalse(collector.collect_once())
+        broker.pickup_json.assert_called_once()
+        self.assertEqual(
+            self.store.claim_next_inbox_task().task_message.task_id, first.task_id
+        )
+        self.store.recover_inbox_tasks()
+        self.assertIsNone(self.store.claim_next_inbox_task())
+        self.assertTrue(self.store.discard_interrupted_quota_task(first.task_id))
+        self.assertEqual(len(self.store.list_replayable_egress_outbox_events()), 1)
+        self.assertEqual(
+            self.store.claim_next_inbox_task().task_message.task_id, second.task_id
+        )
+        self.store.recover_inbox_tasks()
+        self.assertEqual(self.store.interrupted_quota_tasks(), [second.task_id])
+        collector.acknowledge_completed()
+        broker.ack.assert_not_called()
 
     def test_reader_does_not_block_supervisor_claim_commit(self) -> None:
         store, db_path = self.store, self.db_path
@@ -216,7 +259,7 @@ class WorkerInboxTests(unittest.TestCase):
             [],
         )
 
-    def test_collector_persists_before_acknowledging_broker(self) -> None:
+    def test_collector_waits_for_completion_before_acknowledging_broker(self) -> None:
         class RecordingBroker:
             def __init__(self, store: SQLiteStateStore, task: TaskQueueMessage) -> None:
                 self.store = store
@@ -248,6 +291,11 @@ class WorkerInboxTests(unittest.TestCase):
         )
 
         self.assertTrue(collector.collect_once())
+        collector.acknowledge_completed()
+        self.assertEqual(broker.acks, [])
+        self.assertIsNotNone(store.claim_next_inbox_task())
+        store.finish_inbox_task(parent_task_id=task.task_id)
+        collector.acknowledge_completed()
         self.assertEqual(broker.acks, [("chatting.tasks.v1", "guid-1", "receipt-1")])
 
     def test_invalid_broker_payload_is_quarantined_before_ack_and_deduplicated(self):

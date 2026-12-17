@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/contracts"
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/testutil"
@@ -120,7 +121,7 @@ func TestOpenDropsRetiredGitHubCheckpointTable(t *testing.T) {
 	}
 }
 
-func TestTaskCompletionIsScopedToEnvelopeAndClearedByReopening(t *testing.T) {
+func TestTaskCompletionIsScopedToEnvelopeAndSurvivesIngressReplay(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
 	taskMessage := testTaskMessage(t)
@@ -146,8 +147,8 @@ func TestTaskCompletionIsScopedToEnvelopeAndClearedByReopening(t *testing.T) {
 	if err := store.RecordTask(ctx, taskMessage); err != nil {
 		t.Fatal(err)
 	}
-	if completed, err := store.IsTaskCompleted(ctx, taskMessage.TaskID, taskMessage.Envelope.ID); err != nil || completed {
-		t.Fatal("recording a new task did not clear prior completion")
+	if completed, err := store.IsTaskCompleted(ctx, taskMessage.TaskID, taskMessage.Envelope.ID); err != nil || !completed {
+		t.Fatal("ingress replay cleared prior completion")
 	}
 }
 
@@ -299,6 +300,25 @@ func TestTelegramAttachmentLedgerTracksLocalTaskAttachmentsAndCleanup(t *testing
 	taskMessage := telegramAttachmentTask(t, "1", fileURIForTest(attachmentPath), "file:///tmp/outside.jpg", "s3://bucket/photo.jpg")
 	if tracked, err := store.RecordTelegramTaskAttachments(ctx, taskMessage, attachmentRoot); err != nil || tracked != 1 {
 		t.Fatalf("tracked = %d err=%v", tracked, err)
+	}
+	if err := store.RecordTask(ctx, taskMessage); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(60 * 24 * time.Hour)
+	if result, err := store.CleanupTelegramAttachments(ctx, attachmentRoot, future, future); err != nil || result.DeletedCount != 0 {
+		t.Fatalf("cleaned an open task: %+v, %v", result, err)
+	}
+	if _, err := store.db.ExecContext(ctx, "UPDATE task_ledger SET created_at='2020-01-01T00:00:00Z'"); err != nil {
+		t.Fatal(err)
+	}
+	if age, err := store.OldestOpenTaskAge(ctx); err != nil || age < 3600 {
+		t.Fatalf("open task age %v, %v", age, err)
+	}
+	if err := store.MarkTaskCompleted(ctx, taskMessage.TaskID, taskMessage.Envelope.ID, taskMessage.TraceID); err != nil {
+		t.Fatal(err)
+	}
+	if age, err := store.OldestOpenTaskAge(ctx); err != nil || age != 0 {
+		t.Fatalf("closed task age %v, %v", age, err)
 	}
 	eligibleAfter := testutil.MustTime(t, "2026-05-30T12:10:00Z")
 	if eligible, err := store.MarkTelegramTaskAttachmentsEligible(ctx, taskMessage.TaskID, eligibleAfter); err != nil || eligible != 1 {

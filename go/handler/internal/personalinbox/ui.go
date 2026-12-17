@@ -88,8 +88,8 @@ func (service *Service) handleUIDecisions(writer http.ResponseWriter, request *h
 		classification := message.Classification
 		if classification == nil {
 			row.Decision, row.Unclassified = "waiting", true
-			if message.Attempts > 0 {
-				row.Why = fmt.Sprintf("asked %d time(s)", message.Attempts)
+			if message.Published > 0 {
+				row.Why = "queued"
 			}
 		} else {
 			row.Decision = classification.Category
