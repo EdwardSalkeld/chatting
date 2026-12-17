@@ -3,9 +3,8 @@
 # directory given as the first argument.
 set -euo pipefail
 
-# Must match the bbmb release production runs: the `bbmb` flake input in
-# EdwardSalkeld/lab (flake.nix). Change both together.
-BBMB_VERSION="v15"
+# Queue discovery requires BBMB v17. Upgrade the broker before this worker.
+BBMB_VERSION="v17"
 
 dest="${1:?usage: download-bbmb-server.sh <dest-dir>}"
 base="https://github.com/EdwardSalkeld/bbmb/releases/download/${BBMB_VERSION}"

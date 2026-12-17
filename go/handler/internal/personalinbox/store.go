@@ -27,12 +27,10 @@ type Message struct {
 	Classification  *Classification `json:"classification,omitempty"`
 	Created         int64           `json:"created"`
 	Published       int64           `json:"published"`
-	Attempts        int             `json:"attempts,omitempty"`
 	DigestID        string          `json:"digest_id,omitempty"`
 	LedgerEligible  bool            `json:"ledger_eligible,omitempty"`
 	LedgerPublished int64           `json:"ledger_published,omitempty"`
 	LedgerDone      bool            `json:"ledger_done,omitempty"`
-	LedgerAttempts  int             `json:"ledger_attempts,omitempty"`
 	LedgerEndpoint  string          `json:"ledger_endpoint,omitempty"`
 	Attachments     []jmap.BodyPart `json:"attachments,omitempty"`
 }
@@ -151,12 +149,12 @@ func (store *Store) countDeadLetter(ctx context.Context) error {
 }
 
 // awaiting reports mail still waiting for a classification: how much, how long
-// the oldest has waited, and how many have been asked for more than once.
+// the oldest has waited, and how many have exceeded the expected wait.
 func (store *Store) awaiting(ctx context.Context, now int64) (count int, oldest int64, stuck int, err error) {
 	row := store.db.QueryRowContext(ctx, `SELECT count(*),
 		COALESCE(MIN(json_extract(data,'$.created')),0),
-		COALESCE(SUM(CASE WHEN COALESCE(json_extract(data,'$.attempts'),0) > ? THEN 1 ELSE 0 END),0)
-		FROM inbox_messages WHERE json_extract(data,'$.classification') IS NULL`, StuckAttempts)
+		COALESCE(SUM(CASE WHEN json_extract(data,'$.published') BETWEEN 1 AND ? THEN 1 ELSE 0 END),0)
+		FROM inbox_messages WHERE json_extract(data,'$.classification') IS NULL`, now-StuckSeconds)
 	var created int64
 	if err = row.Scan(&count, &created, &stuck); err != nil {
 		return 0, 0, 0, err

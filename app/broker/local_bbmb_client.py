@@ -43,6 +43,7 @@ class _CommandType:
     ADD_MESSAGE = 0x02
     PICKUP_WITH_RECEIPT = 0x05
     ACKNOWLEDGE = 0x06
+    LIST_AVAILABLE_QUEUES = 0x07
 
 
 class _StatusCode:
@@ -122,6 +123,19 @@ class Client:
 
     def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
         self.close()
+
+    def list_available_queues(self, prefix: str) -> list[str]:
+        payload = self._round_trip(
+            _CommandType.LIST_AVAILABLE_QUEUES, _write_string(prefix)
+        )
+        if not payload or payload[0] != _StatusCode.OK:
+            raise BBMBError("list_available_queues_failed")
+        names = []
+        offset = 1
+        while offset < len(payload):
+            name, offset = _read_string(payload, offset)
+            names.append(name)
+        return names
 
     def ensure_queue(self, queue_name: str) -> None:
         payload = _write_string(queue_name)
@@ -212,7 +226,9 @@ class Client:
         sock.settimeout(self._io_timeout_seconds + max(broker_wait_seconds, 0))
         try:
             self._write_frame(command_type, payload)
-            _, response_payload = self._read_frame()
+            command, response_payload = self._read_frame()
+            if command != command_type:
+                raise BBMBError("unexpected response command")
         except TimeoutError as error:
             self.close()
             raise BrokerTimeoutError("timed out waiting for broker") from error

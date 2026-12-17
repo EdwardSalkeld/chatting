@@ -15,20 +15,79 @@ Use it as the source of truth for:
   validation, and real-world dispatch (`email`, `telegram`, `telegram_reaction`, `github`, `log`)
 - `worker` owns executor calls, retries, dead-lettering, egress publication, and Telegram
   conversation history
-- `bbmb-server` is only the transport layer between them
+- `bbmb-server` owns the durable backlog and delivery leases
 
 ## Delivery ownership
 
-The Python worker and Go handler use BBMB receipt pickup (0x05) and
-acknowledgement (0x06). Each delivery has its own receipt. Keep it with
-that delivery, including when quarantining malformed tasks. The GUID
-remains stable across deliveries and the existing SQLite inbox, recovery
-and deduplication steps still apply.
+Use BBMB v17 or later with a persistent database. Default asynchronous writes
+survive broker restarts. Host power loss can lose recent writes or damage
+the database. BBMB offers optional `--sync` for stronger durability.
+One manager owns the worker database and its supervisor pool. Independent worker
+databases consuming the same queue are unsupported. The worker uses pickup 0x05
+and delete 0x06. A receipt belongs to one delivery of one GUID. Duplicate
+publishes can have different GUIDs and the same application task ID.
 
-Acknowledge with the queue, GUID and receipt after the durable handoff.
-A receipt works across connections and broker restarts until the original
-deadline. A not-found response means the lease expired, another worker owns
-the message or it was already removed. Never retry as a GUID-only delete.
+The handler publishes each ordinary task to `chatting.tasks.v2.<work_item_id>`.
+The suffix is the opaque assignment, so events from different connectors for
+the same work item share a FIFO. Once per second the manager discovers
+available queues with one `ListAvailableQueues("chatting.tasks.")` call (0x07).
+It skips items pending review and rotates through the remaining names,
+reserving one new item per free executor slot. A full pool can still collect
+one follow-up per active item per pass, up to eight waiting turns per item.
+This lets an ongoing conversation keep its slot. An empty pickup after
+discovery is harmless. Global quota pauses stop ordinary discovery and
+pickup. Heartbeats use a separate queue.
+
+SQLite retains the
+execution journal, conversation assignments, attachment references and receipts
+across manager restarts. A new task can start, enter triage or attach to a turn
+only with a live delivery. The journal alone cannot start expired broker work.
+Older rows already acknowledged by a previous worker drain in their original
+order. A pickup with an unknown outcome temporarily stops intake on that queue
+through the possible lease deadline, including time for network delay and expiry
+scanning. This prevents a later turn passing a hidden head message.
+
+BBMB returns expired messages to their FIFO positions. There is no renewal.
+An executor can outlive a receipt. The SQLite claim still excludes another
+executor and redelivery replaces the receipt without restarting the turn.
+Only a committed completion with its egress outbox, suppression, reviewed
+discard or durable quarantine permits deletion. A stale delete cannot delete a
+new delivery. A lost response can cause another delivery and the completed task
+ID prevents another execution. Keep the journal when restarting or upgrading.
+
+The GitHub receiver commits filtering and its source event in one transaction
+before returning success. This source outbox bridges webhook acceptance and
+publication. The handler records routing and local files before publish, then
+marks the source seen and advances its checkpoint after confirmation. Retrying
+an uncertain publish reuses the envelope and task IDs. Mail ingestion similarly
+commits mail before advancing its mailbox cursor. Neither a model call nor a
+remote effect can be committed atomically with BBMB. Inspect uncertain effects
+before retrying. See [quota recovery](operations.md)
+and the egress protocol below.
+
+### Upgrade and rollback
+
+1. Upgrade the broker first, keeping its existing database and both SQLite databases. Check broker queue
+   depths and reconcile any missing pre-persistence mail results before cutover.
+   Allow the old handler to finish outstanding mail, ledger and digest jobs
+   while the old worker is running. Pause sources before the final drain.
+2. Stop the old handler. Let old supervisors finish and drain egress. Wait out
+   any unknown outstanding broker leases. Resolve partially executed work
+   before switching binaries. Existing staged rows need no bulk republish.
+3. Start the new worker first. It can drain legacy `chatting.tasks.v1` messages.
+   Verify the shared queue is empty, including leased messages, before starting
+   the new handler. Avoid overlapping old and new producers. Confirm heartbeats, completion
+   and queue depths. For rollback pause ingress again and drain all queues,
+   including heartbeats, outstanding reviews, mail results and egress with the
+   new worker. Stop both, keep the same databases and start the previous pair.
+   Defer rollback while quota prevents draining. The previous worker cannot
+   enforce live receipts and discards interrupted turns.
+
+Monitor `bbmb_queue_messages_total` and `bbmb_queue_messages_available` by
+queue alongside `chatting_oldest_open_task_seconds` (ingress through completion,
+including active work), `chatting_codex_quota_blocked` and
+`chatting_codex_quota_interrupted_tasks`. Check `worker_ack_failed` and
+`worker_inbox_collection_failed` for receipt and pickup failures.
 
 ## Queues
 
@@ -36,13 +95,15 @@ Egress does not use BBMB — see [Egress transport](#egress-transport).
 
 | Queue | Producer | Consumer | Purpose |
 | --- | --- | --- | --- |
-| `chatting.tasks.v1` | `message-handler` | `worker` | Carries normalized ingress tasks as `chatting.task.v1` payloads |
-| `chatting.personal-inbox.tasks.v1` | `message-handler` | `worker` | Personal mail classification requests |
+| `chatting.heartbeats.v1` | `message-handler` | `worker` | Internal pings during quota pauses |
+| `chatting.tasks.v2.<work_item_id>` | `message-handler` | `worker` | Normalized `chatting.task.v1` payloads per work item |
+| `chatting.tasks.v1` | previous handler | `worker` | Upgrade drain only |
+| `chatting.personal-inbox.tasks.v1` | `message-handler` | `worker` | Classification, ledger and digest requests |
 | `chatting.personal-inbox.results.v1` | `worker` | `message-handler` | Classification results |
 | `chatting.personal-inbox.invalid.v1` | both | nobody (inspect by hand) | Invalid personal inbox tasks and results |
 
 The personal inbox queues are described in [Personal inbox triage](connectors/personal-inbox.md).
-Personal mail never enters `chatting.tasks.v1`.
+Personal mail uses dedicated queues.
 
 Important details:
 - Queue names are hardcoded.
@@ -79,13 +140,13 @@ Examples:
   otherwise one per Telegram chat and topic for anything that replies there (messages,
   reminders, schedules), otherwise one per reply route (sender, schedule log, GitHub issue)
 - wraps the envelope in a `TaskQueueMessage`
-- publishes that task message to `chatting.tasks.v1`
 - records the task in the message-handler ledger so future egress can be matched back to a known
   ingress task
+- publishes to the ordinary or heartbeat queue and checkpoints after confirmation
 
 ### 2. Worker consumes the task
 
-`worker` picks one payload from `chatting.tasks.v1`, parses `chatting.task.v1`, executes it,
+`worker` picks one payload from a work item queue, parses `chatting.task.v1`, executes it,
 persists run and audit records, and always emits exactly one terminal
 `event_kind="completion"` egress message.
 
@@ -142,7 +203,7 @@ message-handler can dispatch it to external systems or close the task internally
 
 ## Worked Example
 
-### Example task on `chatting.tasks.v1`
+### Example task on a work item queue
 
 An IMAP message from `alice@example.com` turns into a `chatting.task.v1` payload like this:
 
@@ -246,7 +307,7 @@ Each message-handler loop also emits one internal heartbeat task.
 
 Flow:
 - `message-handler` creates an internal `TaskEnvelope`
-- it publishes that envelope to `chatting.tasks.v1`
+- it publishes that envelope to `chatting.heartbeats.v1`
 - `worker` turns it into a log-based pong POSTed to the egress endpoint, then emits completion
 - `message-handler` accepts and logs that pong even if `log` is not otherwise allowlisted
 - `message-handler` closes the heartbeat task when the completion event arrives
@@ -289,7 +350,7 @@ reminders carry their own `prompt_context`; reminders also add a fixed source in
 
 ### Worker
 
-- `poll_timeout_seconds`: positive visibility timeout for a delivery on `chatting.tasks.v1`.
+- `poll_timeout_seconds`: visibility timeout (minimum 20 seconds) for ordinary task deliveries.
   The collector long-polls for one second.
 - `sleep_seconds`: delay between empty polls.
 - `max_attempts`: retry budget before the task becomes a dead letter.
@@ -299,8 +360,8 @@ reminders carry their own `prompt_context`; reminders also add a fixed source in
 
 ## Recommendations
 
-- Keep BBMB queue count small. Add a new queue only when delivery semantics are materially
-  different, not just because a new connector exists.
+- Route ordinary connectors through the assigned work item queue. Keep
+  credentials and user-facing identifiers out of queue names and metrics.
 - Keep all integration secrets and real-world dispatch in `message-handler`; keep `worker` focused
   on execution and policy.
 - Prefer one canonical `TaskEnvelope` shape per source and normalize aggressively at the edge.

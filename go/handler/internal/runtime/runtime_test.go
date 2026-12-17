@@ -41,7 +41,7 @@ func TestRunPublishesInternalHeartbeatTask(t *testing.T) {
 		t.Fatalf("published = %#v", broker.published)
 	}
 	published := broker.published[0]
-	if published.queue != TaskQueueName {
+	if published.queue != HeartbeatQueueName {
 		t.Fatalf("publish queue = %q", published.queue)
 	}
 	raw, err := json.Marshal(published.payload)
@@ -241,7 +241,7 @@ func TestRunEnsuresQueueAndRecordsLoopMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, want := broker.ensured, []string{TaskQueueName}; !reflect.DeepEqual(got, want) {
+	if got, want := broker.ensured, []string{HeartbeatQueueName}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("ensured = %#v, want %#v", got, want)
 	}
 	snapshot := recorder.Snapshot()
@@ -364,6 +364,7 @@ func (state *fakeIngressState) AssignTask(ctx context.Context, taskMessage contr
 	if state.unownedIDs[taskMessage.Envelope.ID] {
 		return taskMessage, contracts.ErrGitHubNeedsContext
 	}
+	taskMessage.WorkItemID = "item_assigned"
 	return taskMessage, nil
 }
 
@@ -398,4 +399,58 @@ func (connector *fakeCancelingConnector) Poll(ctx context.Context) ([]contracts.
 		connector.onPoll()
 	}
 	return nil, context.Canceled
+}
+
+type lostReplyBroker struct{ fakeBroker }
+
+func (broker *lostReplyBroker) PublishJSON(ctx context.Context, queue string, payload map[string]any) (string, error) {
+	guid, err := broker.fakeBroker.PublishJSON(ctx, queue, payload)
+	if len(broker.published) == 1 {
+		return "", context.DeadlineExceeded
+	}
+	return guid, err
+}
+
+func TestLostPublishReplyKeepsCheckpointAndReusesIdentity(t *testing.T) {
+	broker := &lostReplyBroker{}
+	state := newFakeIngressState()
+	envelope := heartbeat.BuildEnvelope(1, time.Now())
+	connector := &fakeAckingConnector{envelopes: []contracts.TaskEnvelope{envelope}}
+	runner, err := NewRunner(handlerconfig.Defaults(), broker, state, []Connector{connector}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := runner.PublishIngress(ctx); err == nil || len(connector.acked) != 0 || state.seen[envelope.Source][envelope.DedupeKey] {
+		t.Fatal("uncertain publish advanced source")
+	}
+	if _, err := runner.PublishIngress(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(connector.acked) != 1 || len(broker.published) != 2 || len(state.tasks) != 1 {
+		t.Fatal("expected one identity across two publishes")
+	}
+	for _, p := range broker.published {
+		if p.payload["task_id"] != "task:"+envelope.ID {
+			t.Fatal("unstable identity")
+		}
+	}
+}
+
+func TestPublishRoutesByAssignedWorkItem(t *testing.T) {
+	broker := &fakeBroker{}
+	envelope := heartbeat.BuildEnvelope(1, time.Now())
+	envelope.Source = "im"
+	envelope.ReplyChannel = contracts.ReplyChannel{Type: "telegram", Target: "123"}
+	connector := &fakeAckingConnector{envelopes: []contracts.TaskEnvelope{envelope}}
+	runner, err := NewRunner(handlerconfig.Defaults(), broker, newFakeIngressState(), []Connector{connector}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runner.PublishIngress(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(broker.published) != 1 || broker.published[0].queue != "chatting.tasks.v2.item_assigned" {
+		t.Fatalf("unexpected work queue: %#v", broker.published)
+	}
 }

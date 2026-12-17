@@ -12,7 +12,8 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.broker import BBMBQueueAdapter, TASK_QUEUE_NAME, TaskQueueMessage
+from app.broker import BBMBQueueAdapter, TaskQueueMessage
+from app.broker.constants import WORK_QUEUE_PREFIX
 from app.models import ReplyChannel, TaskEnvelope
 from app.state import SQLiteStateStore
 from app.worker.supervisor import request
@@ -83,13 +84,14 @@ class ParallelWorkerE2ETests(unittest.TestCase):
             try:
                 wait_for_port("127.0.0.1", port)
                 broker = BBMBQueueAdapter(address=f"127.0.0.1:{port}")
-                broker.ensure_queue(TASK_QUEUE_NAME)
                 for task in (
                     _task(1, "item_parallel_a", 0.8),
                     _task(2, "item_parallel_a", 0.1),
                     _task(3, "item_parallel_b", 0.8),
                 ):
-                    broker.publish_json(TASK_QUEUE_NAME, task.to_dict())
+                    broker.publish_json(
+                        WORK_QUEUE_PREFIX + task.work_item_id, task.to_dict()
+                    )
                 worker = subprocess.Popen(
                     [sys.executable, "-m", "app.worker.main", "--config", str(config)],
                     cwd=repo_root,
@@ -135,7 +137,9 @@ class ParallelWorkerE2ETests(unittest.TestCase):
                 # Kill the manager while work is live. Detached supervisors
                 # and their executors must continue, then be adopted unchanged.
                 interrupted = _task(4, "item_parallel_restart", 2.0)
-                broker.publish_json(TASK_QUEUE_NAME, interrupted.to_dict())
+                broker.publish_json(
+                    WORK_QUEUE_PREFIX + interrupted.work_item_id, interrupted.to_dict()
+                )
                 deadline = time.monotonic() + 8
                 while time.monotonic() < deadline:
                     if events.exists() and any(

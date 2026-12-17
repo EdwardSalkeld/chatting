@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 )
 
 type Recorder struct {
+	OldestOpenTaskAge     func(context.Context) (float64, error)
 	mu                    sync.Mutex
 	now                   func() time.Time
 	startedAt             time.Time
@@ -243,6 +245,13 @@ func StartServer(recorder *Recorder, host string, port int, routeRegistrars ...f
 			return
 		}
 		payload := []byte(RenderPrometheus(recorder.Snapshot()) + recorder.renderSQLite())
+		if recorder.OldestOpenTaskAge != nil {
+			ctx, cancel := context.WithTimeout(request.Context(), time.Second)
+			defer cancel()
+			if age, err := recorder.OldestOpenTaskAge(ctx); err == nil {
+				payload = fmt.Appendf(payload, "# HELP chatting_oldest_open_task_seconds Age since ingress of the oldest unfinished task.\n# TYPE chatting_oldest_open_task_seconds gauge\nchatting_oldest_open_task_seconds %.3f\n", age)
+			}
+		}
 		writer.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		writer.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 		writer.WriteHeader(http.StatusOK)

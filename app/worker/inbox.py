@@ -1,9 +1,11 @@
-"""Durable task collection while an executor owns the worker's main thread."""
+"""Manage bounded BBMB deliveries for the worker supervisor pool."""
 
 from __future__ import annotations
 
-import logging
 import json
+import logging
+import time
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from threading import Event, Thread
 
@@ -13,11 +15,16 @@ from app.broker import (
     TASK_QUEUE_NAME,
     TaskQueueMessage,
 )
+from app.broker.constants import WORK_QUEUE_PREFIX
+from app.broker.local_bbmb_client import DEFAULT_IO_TIMEOUT_SECONDS, NotFoundError
 from app.state import SQLiteStateStore
 from app.worker.activity import WorkerActivityMonitor
 from app.worker.notification_triage import NotificationTriage
 from app.worker.runtime import build_completion_egress_messages
 
+HEARTBEATS = "chatting.heartbeats.v1"
+# Let a burst of messages and attachments reach the same active turn.
+FOLLOWUP_LIMIT = 8
 LOGGER = logging.getLogger(__name__)
 
 
@@ -28,6 +35,8 @@ class InboxCollector:
     activity_monitor: WorkerActivityMonitor
     pickup_timeout_seconds: int
     notification_triage: NotificationTriage | None = None
+    capacity: int = 8
+    _last_queue: str = field(init=False, default="")
     _stop: Event = field(init=False, default_factory=Event)
     _thread: Thread | None = field(init=False, default=None)
     _triage_thread: Thread | None = field(init=False, default=None)
@@ -55,23 +64,97 @@ class InboxCollector:
         if self._triage_thread is not None:
             self._triage_thread.join(timeout=2.0)
 
-    def collect_once(self) -> bool:
+    def acknowledge_completed(self) -> None:
+        for row in self.store.completed_deliveries():
+            if row["expires"] > time.time():
+                try:
+                    self.broker.ack(row["queue"], row["guid"], row["receipt"])
+                except Exception as exc:
+                    if not isinstance(exc.__cause__, NotFoundError):
+                        LOGGER.warning("worker_ack_failed guid=%s", row["guid"])
+                        continue
+            # An expired or uncertain delete is reconciled on redelivery.
+            self.store.forget_delivery(row["guid"], row["receipt"])
+
+    def collect_available(self) -> None:
+        """Admit one new item per free slot and collect follow-ups for active turns."""
+        if self.store.codex_quota_blocked():
+            return
+        names = self.broker.list_available_queues("chatting.tasks.")
+        if not names:
+            return
+        running, waiting, blocked = self.store.work_item_slots()
+        free = max(0, self.capacity - len(running | waiting))
+        # Upgrade drain. The old handler must stop before v2 publishing starts.
+        if TASK_QUEUE_NAME in names:
+            # Drain the shared FIFO before starting any per-item ingress.
+            for _ in range(free):
+                if not self.collect_once():
+                    break
+            return
+        # BBMB returns sorted names. Start after the last admission even if
+        # that queue disappeared between snapshots.
+        start = bisect_right(names, self._last_queue)
+        for queue in names[start:] + names[:start]:
+            if not queue.startswith(WORK_QUEUE_PREFIX):
+                continue
+            item = queue.removeprefix(WORK_QUEUE_PREFIX)
+            if item in blocked:
+                continue
+            if item in running:
+                self.collect_once(queue, limit=FOLLOWUP_LIMIT)
+            elif free and item not in waiting and self.collect_once(queue, limit=1):
+                self._last_queue = queue
+                free -= 1
+
+    def collect_once(
+        self, queue: str = TASK_QUEUE_NAME, *, limit: int | None = None
+    ) -> bool:
+        if queue != HEARTBEATS and self.store.codex_quota_blocked():
+            return False
+        expires = time.time() + self.pickup_timeout_seconds
+        # Allow for a delayed request and BBMB's one-second expiry scan.
+        if not self.store.begin_pickup(
+            queue,
+            self.capacity if limit is None else limit,
+            expires + DEFAULT_IO_TIMEOUT_SECONDS + 2,
+        ):
+            return False
         try:
             picked = self.broker.pickup_json(
-                TASK_QUEUE_NAME,
+                queue,
                 timeout_seconds=self.pickup_timeout_seconds,
-                wait_seconds=1,
+                wait_seconds=0,
             )
         except InvalidPickedPayload as error:
-            self._quarantine(error.guid, error.receipt, error.reason, error.content)
+            self._quarantine(
+                queue, error.guid, error.receipt, error.reason, error.content
+            )
             return True
         if picked is None:
+            self.store.end_pickup(queue)
             return False
         try:
             task_message = TaskQueueMessage.from_dict(picked.payload)
         except ValueError, TypeError, KeyError:
             self._quarantine(
-                picked.guid, picked.receipt, "invalid_task", json.dumps(picked.payload)
+                queue,
+                picked.guid,
+                picked.receipt,
+                "invalid_task",
+                json.dumps(picked.payload),
+            )
+            return True
+        if queue.startswith(WORK_QUEUE_PREFIX) and (
+            not task_message.work_item_id
+            or queue != WORK_QUEUE_PREFIX + task_message.work_item_id
+        ):
+            self._quarantine(
+                queue,
+                picked.guid,
+                picked.receipt,
+                "wrong_work_item",
+                json.dumps(picked.payload),
             )
             return True
         metadata = task_message.envelope.reply_channel.metadata
@@ -82,11 +165,11 @@ class InboxCollector:
             and metadata.get("notification_candidate") is not None
         )
         inserted = self.store.stage_inbox_task(
-            task_message, broker_guid=picked.guid, needs_triage=needs_triage
+            task_message,
+            broker_guid=picked.guid,
+            needs_triage=needs_triage,
+            delivery=(queue, picked.receipt, expires),
         )
-        # SQLite is the durable handoff point. A redelivered task is already
-        # present, so it is equally safe to acknowledge without inserting again.
-        self.broker.ack(TASK_QUEUE_NAME, picked.guid, picked.receipt)
         if inserted and not needs_triage:
             self.activity_monitor.record_task_received(task_message=task_message)
         if needs_triage:
@@ -120,15 +203,21 @@ class InboxCollector:
             self._triage_wake.wait(1.0)
             self._triage_wake.clear()
 
-    def _quarantine(self, guid: str, receipt: str, reason: str, content: str) -> None:
+    def _quarantine(
+        self, queue: str, guid: str, receipt: str, reason: str, content: str
+    ) -> None:
         self.store.quarantine_invalid_task(guid, reason, content)
         LOGGER.error("worker_inbox_quarantined guid=%s reason=%s", guid, reason)
-        self.broker.ack(TASK_QUEUE_NAME, guid, receipt)
+        self.store.end_pickup(queue)
+        self.broker.ack(queue, guid, receipt)
 
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
-                self.collect_once()
+                self.acknowledge_completed()
+                self.collect_once(HEARTBEATS)
+                self.collect_available()
+                self._stop.wait(1.0)
             except Exception:  # noqa: BLE001
                 LOGGER.exception("worker_inbox_collection_failed")
                 self._stop.wait(1.0)

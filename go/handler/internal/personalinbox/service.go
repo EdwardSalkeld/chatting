@@ -34,9 +34,7 @@ const (
 	// much of its body to the single batch call that writes the round-up.
 	DigestMaxItems  = 60
 	DigestBodyChars = 2000
-	// A message republished this many times without an answer is not slow, it
-	// is stuck, and the cycle says so rather than retrying in silence.
-	StuckAttempts = 2
+	StuckSeconds    = 1200
 )
 
 type Broker interface {
@@ -395,7 +393,7 @@ func (service *Service) baseline(ctx context.Context, inbox string) error {
 }
 
 func (service *Service) publish(ctx context.Context) error {
-	messages, err := service.Store.messages(ctx, "json_extract(data,'$.classification') IS NULL AND json_extract(data,'$.published') <= ?", service.Now().Unix()-600)
+	messages, err := service.Store.messages(ctx, "json_extract(data,'$.classification') IS NULL AND json_extract(data,'$.published') = 0")
 	if err != nil {
 		return err
 	}
@@ -406,20 +404,16 @@ func (service *Service) publish(ctx context.Context) error {
 			return errors.New("personal inbox task publish failed")
 		}
 		message.Published = service.Now().Unix()
-		message.Attempts++
 		if err := service.Store.saveMessage(ctx, message, nil); err != nil {
 			return err
 		}
 	}
-	// Read from stored state rather than from what this pass happened to
-	// republish, so the signal stays up between windows instead of blinking
-	// green until the next one comes round.
 	_, _, stuck, err := service.Store.awaiting(ctx, service.Now().Unix())
 	if err != nil {
 		return err
 	}
 	if stuck > 0 {
-		return fmt.Errorf("%d personal inbox messages have no classification after %d attempts", stuck, StuckAttempts)
+		return fmt.Errorf("%d personal inbox messages have no classification after %d seconds", stuck, StuckSeconds)
 	}
 	return nil
 }
@@ -725,7 +719,7 @@ func (service *Service) openDigest(ctx context.Context) error {
 }
 
 func (service *Service) publishDigests(ctx context.Context) error {
-	digests, err := service.Store.digests(ctx, "json_extract(data,'$.lines') IS NULL AND json_extract(data,'$.published') <= ?", service.Now().Unix()-600)
+	digests, err := service.Store.digests(ctx, "json_extract(data,'$.lines') IS NULL AND json_extract(data,'$.published') = 0")
 	if err != nil {
 		return err
 	}

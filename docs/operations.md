@@ -70,15 +70,22 @@ poll failures leave the last observation in place, so alerts must check its
 age. The credit balance is not a proxy for whether plan usage is available.
 
 When Codex reports ordinary usage unavailable, the worker keeps incoming work
-in its durable inbox and pauses model-task claims. Internal heartbeats and
+in BBMB and pauses model-task pickup. Internal heartbeats and
 already-delivered closing work continue. A later successful quota read that
 reports usage allowed resumes claims; a stale or failed read does not clear the
 gate. A Codex `usageLimitExceeded` failure also closes the gate immediately.
 
-A turn interrupted by quota is discarded and recorded in worker activity. Its
-work item remains available for a later message. Incoming tasks stay queued
-until quota is available. Existing interrupted tasks are discarded on worker
-recovery, and their attached follow-ups are released.
+A single failed launch with a structured quota error before tools or visible
+replies can resume automatically. Ambiguous attempts, abandoned broker turns
+and turns with possible side effects wait for operator review. Later turns
+on that work item wait too. Live supervisors retain their claims across a
+manager restart. Delivered bundles finish closing without another model call.
+
+List reviews with `GET /api/quota-interrupted` on the worker activity server.
+Check the transcript, egress and actual remote state, then POST to
+`/api/quota-interrupted/<URL-encoded-task-id>/resume` or `/discard`.
+Discard queues internal completion. Resume allows a new attempt when quota
+and a delivery are available. A stale or still-owned action returns 409.
 
 #### Speculative quota work
 

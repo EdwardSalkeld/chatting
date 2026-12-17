@@ -611,11 +611,13 @@ func TestDigestFreezesTheDayAndAsksForOneBatch(t *testing.T) {
 	}
 	// Membership is frozen, so a second pass neither re-opens nor re-publishes.
 	before := broker.publications[TasksQueue]
-	if err := service.digest(ctx); err != nil {
+	later := service.Now().Add(15 * time.Minute)
+	service.Now = func() time.Time { return later }
+	if err := service.publishDigests(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if broker.publications[TasksQueue] != before {
-		t.Fatal("digest re-published within its own window")
+		t.Fatal("republished a confirmed digest")
 	}
 }
 
@@ -911,7 +913,7 @@ func TestHTMLBodiesAreConvertedAndRecorded(t *testing.T) {
 }
 
 func TestMailThatNeverComesBackIsReportedNotRetriedInSilence(t *testing.T) {
-	service, _, _, _ := fixture(t)
+	service, _, broker, _ := fixture(t)
 	ctx := context.Background()
 	if err := service.ingest(ctx); err != nil {
 		t.Fatal(err)
@@ -919,15 +921,18 @@ func TestMailThatNeverComesBackIsReportedNotRetriedInSilence(t *testing.T) {
 	clock := time.Unix(2000000000, 0)
 	service.Now = func() time.Time { return clock }
 	// Nothing ever answers, and the republish window keeps passing.
-	for attempt := 1; attempt <= StuckAttempts; attempt++ {
+	for attempt := 1; attempt <= 2; attempt++ {
 		if err := service.publish(ctx); err != nil {
 			t.Fatalf("attempt %d reported a problem too early: %v", attempt, err)
 		}
 		clock = clock.Add(601 * time.Second)
 	}
 	err := service.publish(ctx)
+	if broker.publications[TasksQueue] != 1 {
+		t.Fatal("republished a confirmed job")
+	}
 	if err == nil {
-		t.Fatal("a message with no classification after repeated attempts was not reported")
+		t.Fatal("a message with no classification after 20 minutes was not reported")
 	}
 	if !strings.Contains(err.Error(), "no classification") {
 		t.Fatalf("unhelpful error: %v", err)

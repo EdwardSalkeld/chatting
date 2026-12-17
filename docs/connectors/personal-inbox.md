@@ -7,7 +7,7 @@ The handler reads mail over JMAP, persists messages, and publishes
 classification requests to `chatting.personal-inbox.tasks.v1`. A worker thread
 asks Jev for a category and Codex for a summary/action/deadline. It returns data on
 `chatting.personal-inbox.results.v1`. The handler applies fixed policy and
-records every external effect. Personal mail never enters `chatting.tasks.v1` or
+records every external effect. Personal mail never enters ordinary work item queues or
 the general-purpose Codex executor.
 
 Jev also screens for authentication and account-access mail, including verification, one-time codes and password resets. A positive or uncertain auth assessment bypasses Codex summarisation, keeps the message in its current mailbox, and sends its type, sender, subject and a mail-client link (or message reference if a link is unavailable) to the action Telegram destination. If Jev fails, the existing fail-closed review path applies.
@@ -131,7 +131,10 @@ If the server can no longer calculate changes from the stored state it reports
 arrived during the gap is not ingested; inspect the inbox directly.
 
 Already-persisted tasks continue while the mail server is down, and
-classification requests without a result are republished after ten minutes. The
+classification, ledger and digest requests are published once on confirmation.
+Unconfirmed sends retry with stable IDs. A missing classification or ledger
+result raises a warning after twenty minutes. Check quota and the invalid queue
+before intervening. The
 worker caches model output before publication; an ACK failure replays that
 cached response. The handler accepts only the first valid classification per
 message. Unknown/invalid messages go to `chatting.personal-inbox.invalid.v1`.
@@ -176,7 +179,7 @@ name alone when that name is unambiguous.
 
 Classification runs as a thread of the ordinary worker, not a separate service.
 It shares that process and its existing `TYPESAFE_API_KEY`, but not its
-executor: personal mail has its own queue and never enters `chatting.tasks.v1`.
+executor: personal mail has its own queue and never enters ordinary work item queues.
 
 The thread starts only when both of these are set, so the default is off:
 

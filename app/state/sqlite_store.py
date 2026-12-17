@@ -149,6 +149,17 @@ CREATE TABLE IF NOT EXISTS worker_inbox (
     work_item_id TEXT,
     lease_owner TEXT
 );
+CREATE TABLE IF NOT EXISTS task_deliveries (
+    guid TEXT PRIMARY KEY, task_id TEXT NOT NULL, queue TEXT NOT NULL,
+    receipt TEXT NOT NULL, expires REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS task_deliveries_task ON task_deliveries(task_id);
+-- Rows without deliveries are local jobs or already acknowledged by older workers.
+CREATE VIEW IF NOT EXISTS admitted_tasks AS
+    SELECT * FROM worker_inbox AS w WHERE
+    NOT EXISTS (SELECT 1 FROM task_deliveries WHERE task_id=w.task_id)
+    OR EXISTS (SELECT 1 FROM task_deliveries WHERE task_id=w.task_id AND expires > ((julianday('now') - 2440587.5) * 86400));
+CREATE TABLE IF NOT EXISTS pickup_guard (queue TEXT PRIMARY KEY, until_time REAL NOT NULL);
 CREATE INDEX IF NOT EXISTS worker_inbox_conversation_state
     ON worker_inbox (conversation_id, state, staged_at);
 CREATE INDEX IF NOT EXISTS worker_inbox_work_item_state
@@ -242,20 +253,22 @@ class SQLiteStateStore:
 
     def record_codex_quota(self, snapshot: dict, observed_at: float) -> None:
         with self._transaction() as connection:
-            connection.execute(
+            written = connection.execute(
                 "INSERT INTO codex_quota_snapshot VALUES (1, ?, ?) "
-                "ON CONFLICT(id) DO UPDATE SET snapshot_json=excluded.snapshot_json, observed_at=excluded.observed_at",
+                "ON CONFLICT(id) DO UPDATE SET snapshot_json=excluded.snapshot_json, observed_at=excluded.observed_at WHERE excluded.observed_at >= observed_at",
                 (json.dumps(snapshot), observed_at),
             )
+            if not written.rowcount:
+                return
             allowed = snapshot.get("ordinary_usage_allowed")
             if allowed is False:
                 connection.execute(
-                    "INSERT OR IGNORE INTO codex_quota_gate VALUES (1, ?)",
+                    "INSERT INTO codex_quota_gate VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET blocked_at=max(blocked_at, excluded.blocked_at)",
                     (observed_at,),
                 )
             elif allowed is True:
                 connection.execute(
-                    "DELETE FROM codex_quota_gate WHERE id=1 AND blocked_at <= ?",
+                    "DELETE FROM codex_quota_gate WHERE id=1 AND blocked_at < ?",
                     (observed_at,),
                 )
 
@@ -306,15 +319,10 @@ class SQLiteStateStore:
         now = format_utc(datetime.now(timezone.utc))
         with self._transaction() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            updated = connection.execute(
-                "UPDATE worker_inbox SET state='completed', lease_owner=NULL, updated_at=? WHERE task_id=? AND state='quota_interrupted'",
-                (now, task_id),
+            connection.execute(
+                "UPDATE worker_inbox SET state=?, lease_owner=NULL, updated_at=? WHERE task_id=? AND state='quota_interrupted'",
+                ("pending" if safe_to_retry else "quota_interrupted", now, task_id),
             )
-            if updated.rowcount:
-                connection.execute(
-                    "INSERT INTO worker_activity_events (occurred_at, task_id, envelope_id, phase, summary, detail_json, work_item_id) SELECT ?, task_id, json_extract(task_payload_json, '$.envelope.id'), 'quota_discarded', 'Task stopped by quota and discarded', '{}', work_item_id FROM worker_inbox WHERE task_id=?",
-                    (now, task_id),
-                )
             connection.execute(
                 "UPDATE worker_inbox SET state='pending', parent_task_id=NULL, updated_at=? WHERE parent_task_id=? AND state='attached'",
                 (now, task_id),
@@ -362,6 +370,19 @@ class SQLiteStateStore:
                 (now, task_id),
             )
             if updated.rowcount:
+                from app.worker.runtime import build_completion_egress_messages
+
+                payload = connection.execute(
+                    "SELECT task_payload_json FROM worker_inbox WHERE task_id=?",
+                    (task_id,),
+                ).fetchone()[0]
+                self._queue_completions(
+                    connection,
+                    build_completion_egress_messages(
+                        task_message=TaskQueueMessage.from_dict(json.loads(payload))
+                    ),
+                    now,
+                )
                 connection.execute(
                     "UPDATE worker_inbox SET state='pending', parent_task_id=NULL, updated_at=? WHERE parent_task_id=? AND state='attached'",
                     (now, task_id),
@@ -382,14 +403,84 @@ class SQLiteStateStore:
             work_items.migrate_identity(connection)
             token_usage.initialize(connection)
 
+    def work_item_slots(self) -> tuple[set[str], set[str], set[str]]:
+        """Return running, waiting and review-blocked items in one snapshot."""
+        running: set[str] = set()
+        waiting: set[str] = set()
+        blocked: set[str] = set()
+        with closing(self._connect()) as db:
+            for row in db.execute("""
+                SELECT w.work_item_id, w.state,
+                       json_extract(w.task_payload_json, '$.envelope.reply_channel.metadata.speculative_run') AS speculative,
+                       json_extract(w.task_payload_json, '$.envelope.source') AS source,
+                       EXISTS (SELECT 1 FROM admitted_tasks a WHERE a.task_id=w.task_id) AS admitted
+                FROM worker_inbox w
+                WHERE w.state IN ('pending','triage_pending','active','closing','quota_interrupted')
+                  AND w.parent_task_id IS NULL
+            """):
+                item = row["work_item_id"]
+                if row["state"] == "quota_interrupted":
+                    blocked.add(item)
+                elif row["state"] in ("active", "closing"):
+                    # Running supervisors retain ownership past broker expiry.
+                    running.add(item)
+                elif (
+                    row["admitted"]
+                    and row["source"] != "internal"
+                    and row["speculative"] is None
+                ):
+                    waiting.add(item)
+        return running, waiting - blocked, blocked
+
+    def begin_pickup(self, queue: str, limit: int, deadline: float) -> bool:
+        # A lost pickup reply may hide the head of the FIFO. Do not pass it
+        # until its lease has expired, even across a manager restart.
+        with self._transaction() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(
+                "SELECT 1 FROM pickup_guard WHERE queue=? AND until_time>?",
+                (queue, time.time()),
+            ).fetchone():
+                return False
+            if (
+                db.execute(
+                    """SELECT count(DISTINCT d.task_id) FROM task_deliveries d CROSS JOIN worker_inbox w USING(task_id)
+                WHERE queue=? AND expires>? AND state IN ('pending','triage_pending')""",
+                    (queue, time.time()),
+                ).fetchone()[0]
+                >= limit
+            ):
+                return False
+            db.execute(
+                "INSERT OR REPLACE INTO pickup_guard VALUES (?,?)", (queue, deadline)
+            )
+            return True
+
+    def end_pickup(self, queue: str) -> None:
+        with self._transaction() as db:
+            db.execute("DELETE FROM pickup_guard WHERE queue=?", (queue,))
+
+    def completed_deliveries(self) -> list[sqlite3.Row]:
+        with closing(self._connect()) as db:
+            return db.execute("""SELECT d.* FROM task_deliveries d CROSS JOIN worker_inbox w USING(task_id)
+                WHERE w.state='completed'""").fetchall()
+
+    def forget_delivery(self, guid: str, receipt: str) -> None:
+        with self._transaction() as db:
+            db.execute(
+                "DELETE FROM task_deliveries WHERE guid=? AND receipt=?",
+                (guid, receipt),
+            )
+
     def stage_inbox_task(
         self,
         task_message: TaskQueueMessage,
         *,
         broker_guid: str | None = None,
         needs_triage: bool = False,
+        delivery: tuple[str, str, float] | None = None,
     ) -> bool:
-        """Durably stage a broker task before its BBMB message is acknowledged."""
+        """Register a live delivery or a locally generated task."""
         route_type, route_key = _conversation_route(task_message)
         now = format_utc(datetime.now(timezone.utc))
         with self._transaction() as connection:
@@ -445,6 +536,13 @@ class SQLiteStateStore:
                     "UPDATE worker_inbox SET work_item_id = ? WHERE task_id = ?",
                     (assignment.work_item_id, task_message.task_id),
                 )
+            if delivery:
+                queue, receipt, expires = delivery
+                connection.execute(
+                    "INSERT OR REPLACE INTO task_deliveries VALUES (?,?,?,?,?)",
+                    (broker_guid, task_message.task_id, queue, receipt, expires),
+                )
+                connection.execute("DELETE FROM pickup_guard WHERE queue=?", (queue,))
             self._record_telegram_inbound(connection, task_message, created_at=now)
         return cursor.rowcount > 0
 
@@ -452,9 +550,30 @@ class SQLiteStateStore:
         """Return the oldest durable notification awaiting optional triage."""
         with closing(self._connect()) as connection:
             row = connection.execute(
-                "SELECT task_payload_json FROM worker_inbox WHERE state = 'triage_pending' ORDER BY staged_at, task_id LIMIT 1"
+                "SELECT task_payload_json FROM admitted_tasks WHERE state = 'triage_pending' AND NOT EXISTS (SELECT 1 FROM codex_quota_gate) ORDER BY staged_at, task_id LIMIT 1"
             ).fetchone()
         return TaskQueueMessage.from_dict(json.loads(row[0])) if row else None
+
+    @staticmethod
+    def _queue_completions(
+        connection: sqlite3.Connection, completions: list[EgressQueueMessage], now: str
+    ) -> None:
+        for message in completions:
+            connection.execute(
+                """INSERT OR IGNORE INTO egress_outbox
+                (event_id, task_id, sequence, event_kind, payload_json, publish_state, created_at, updated_at, work_item_id)
+                VALUES (?, ?, ?, ?, ?, 'pending_publish', ?, ?, (SELECT work_item_id FROM work_item_events WHERE task_id = ?))""",
+                (
+                    message.event_id,
+                    message.task_id,
+                    message.sequence,
+                    message.event_kind,
+                    json.dumps(message.to_dict(), sort_keys=True),
+                    now,
+                    now,
+                    message.task_id,
+                ),
+            )
 
     def resolve_triage(
         self,
@@ -476,22 +595,7 @@ class SQLiteStateStore:
             if row is None or row["state"] != "triage_pending":
                 return False
             if not forward:
-                for message in completions:
-                    connection.execute(
-                        """INSERT OR IGNORE INTO egress_outbox
-                        (event_id, task_id, sequence, event_kind, payload_json, publish_state, created_at, updated_at, work_item_id)
-                        VALUES (?, ?, ?, ?, ?, 'pending_publish', ?, ?, (SELECT work_item_id FROM work_item_events WHERE task_id = ?))""",
-                        (
-                            message.event_id,
-                            message.task_id,
-                            message.sequence,
-                            message.event_kind,
-                            json.dumps(message.to_dict(), sort_keys=True),
-                            now,
-                            now,
-                            message.task_id,
-                        ),
-                    )
+                self._queue_completions(connection, completions, now)
             connection.execute(
                 "UPDATE worker_inbox SET state = ?, updated_at = ? WHERE task_id = ? AND state = 'triage_pending'",
                 ("pending" if forward else "completed", now, task_message.task_id),
@@ -827,8 +931,6 @@ class SQLiteStateStore:
             quota = connection.execute(
                 "SELECT snapshot_json, observed_at FROM codex_quota_snapshot WHERE id = 1"
             ).fetchone()
-            import time
-
             speculative_allowed = bool(
                 quota
                 and eligible(
@@ -839,7 +941,7 @@ class SQLiteStateStore:
             )
             row = connection.execute(
                 """
-                SELECT candidate.* FROM worker_inbox AS candidate
+                SELECT candidate.* FROM admitted_tasks AS candidate
                 WHERE candidate.lease_owner IS NULL
                   AND (? = 0 OR candidate.state = 'closing' OR
                        (json_extract(candidate.task_payload_json, '$.envelope.source') = 'internal'
@@ -935,21 +1037,14 @@ class SQLiteStateStore:
                 [(task_id,) for task_id in supervised_task_ids],
             )
             connection.execute(
-                "INSERT INTO worker_activity_events (occurred_at, task_id, envelope_id, phase, summary, detail_json, work_item_id) SELECT ?, task_id, json_extract(task_payload_json, '$.envelope.id'), 'quota_discarded', 'Task stopped by quota and discarded', '{}', work_item_id FROM worker_inbox WHERE state='quota_interrupted' AND task_id NOT IN (SELECT task_id FROM supervised_tasks)",
-                (now,),
-            )
-            connection.execute(
-                "UPDATE worker_inbox SET state='completed', lease_owner=NULL, updated_at=? WHERE state='quota_interrupted' AND task_id NOT IN (SELECT task_id FROM supervised_tasks)",
-                (now,),
-            )
-            connection.execute(
                 "UPDATE worker_inbox SET lease_owner = NULL WHERE lease_owner IS NOT NULL "
                 "AND task_id NOT IN (SELECT task_id FROM supervised_tasks)"
             )
             connection.execute(
                 """
                 UPDATE worker_inbox
-                SET state = 'pending', updated_at = ?
+                SET state = CASE WHEN broker_guid IS NOT NULL
+                    THEN 'quota_interrupted' ELSE 'pending' END, updated_at = ?
                 WHERE state = 'active' AND reply_delivered_at IS NULL
                   AND task_id NOT IN (SELECT task_id FROM supervised_tasks)
                 """,
@@ -1002,14 +1097,19 @@ class SQLiteStateStore:
                 parent_task_id = parent["parent_task_id"]
             rows = connection.execute(
                 """
-                SELECT * FROM worker_inbox
-                WHERE conversation_id = ? AND state = 'pending' AND task_id != ?
+                SELECT w.*, EXISTS (SELECT 1 FROM admitted_tasks a WHERE a.task_id=w.task_id) AS admitted
+                FROM worker_inbox w
+                WHERE NOT EXISTS (SELECT 1 FROM codex_quota_gate)
+                  AND conversation_id = ? AND state IN ('pending','triage_pending') AND task_id != ?
                 ORDER BY staged_at ASC, task_id ASC
                 """,
                 (parent["conversation_id"], parent_task_id),
             ).fetchall()
             attached: list[InboxTask] = []
             for row in rows:
+                # Never attach a later turn ahead of a lease awaiting redelivery.
+                if not row["admitted"] or row["state"] == "triage_pending":
+                    break
                 message = TaskQueueMessage.from_dict(
                     json.loads(row["task_payload_json"])
                 )

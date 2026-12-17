@@ -79,7 +79,7 @@ func (service *Service) publishLedger(ctx context.Context) error {
 	if _, _, err := service.ledgerPDFs(ctx, Message{}); err != nil {
 		return fmt.Errorf("ledger attachment cleanup failed")
 	}
-	messages, err := service.Store.messages(ctx, "json_extract(data,'$.ledger_eligible')=1 AND COALESCE(json_extract(data,'$.ledger_done'),0)=0 AND COALESCE(json_extract(data,'$.ledger_published'),0)<=?", service.Now().Unix()-600)
+	messages, err := service.Store.messages(ctx, "json_extract(data,'$.ledger_eligible')=1 AND COALESCE(json_extract(data,'$.ledger_done'),0)=0 AND COALESCE(json_extract(data,'$.ledger_published'),0)=0")
 	if err != nil {
 		return err
 	}
@@ -99,13 +99,12 @@ func (service *Service) publishLedger(ctx context.Context) error {
 			return fmt.Errorf("ledger extraction publish failed")
 		}
 		m.LedgerPublished = service.Now().Unix()
-		m.LedgerAttempts++
 		if err := service.Store.saveMessage(ctx, m, nil); err != nil {
 			return err
 		}
 	}
 	var stuck int
-	if err := service.Store.db.QueryRowContext(ctx, `SELECT count(*) FROM inbox_messages WHERE json_extract(data,'$.ledger_eligible')=1 AND COALESCE(json_extract(data,'$.ledger_done'),0)=0 AND COALESCE(json_extract(data,'$.ledger_attempts'),0)>?`, StuckAttempts).Scan(&stuck); err != nil {
+	if err := service.Store.db.QueryRowContext(ctx, `SELECT count(*) FROM inbox_messages WHERE json_extract(data,'$.ledger_eligible')=1 AND COALESCE(json_extract(data,'$.ledger_done'),0)=0 AND json_extract(data,'$.ledger_published') BETWEEN 1 AND ?`, service.Now().Unix()-StuckSeconds).Scan(&stuck); err != nil {
 		return err
 	}
 	if stuck > 0 {
