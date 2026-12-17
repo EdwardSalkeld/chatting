@@ -105,8 +105,14 @@ def tick(store, config: dict, handler_url: str, *, now: float | None = None) -> 
             json.loads(quota["snapshot_json"]), quota["observed_at"], now
         ):
             return False
+        # Delivered follow-ups can remain closing after their parent finishes;
+        # the root task still blocks speculation while it is runnable or active.
         if db.execute(
-            "SELECT 1 FROM worker_inbox WHERE state IN ('triage_pending','pending','active','closing','attached') LIMIT 1"
+            """SELECT 1 FROM worker_inbox
+               WHERE state IN ('triage_pending','pending','active','closing','attached')
+                 AND NOT (state = 'closing' AND parent_task_id IS NOT NULL
+                          AND reply_delivered_at IS NOT NULL AND lease_owner IS NULL)
+               LIMIT 1"""
         ).fetchone():
             return False
         pending = db.execute(
