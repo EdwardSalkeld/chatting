@@ -24,6 +24,7 @@ from app.worker.supervisor import (
 )
 from tests.e2e.test_parallel_worker_e2e import _task
 from tests.e2e.exec_backend import use_exec_backend
+from tests.e2e.worker_cleanup import stop_test_supervisors
 from tests.test_worker_inbox import _telegram_task
 
 
@@ -126,6 +127,19 @@ class SupervisorTests(unittest.TestCase):
             if self.events.exists()
             else []
         )
+
+    def test_fixture_cleanup_stops_detached_supervisors(self) -> None:
+        db = self.root / "fixture.db"
+        pool = SupervisorPool(
+            directory=Path(f"{db}.supervisors"), size=2, settings=self.settings
+        )
+        self.pools.append(pool)
+        stop_test_supervisors(db)
+        for child in pool.children:
+            self.assertEqual(child.wait(timeout=2), -signal.SIGKILL)
+        with mock.patch("os.killpg") as kill:
+            stop_test_supervisors(db)
+            kill.assert_not_called()
 
     def test_reconnect_preserves_running_executor_and_finished_notice(self) -> None:
         task = _task(1, "item_restart", 0.8)
