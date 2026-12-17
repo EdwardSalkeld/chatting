@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from bisect import bisect_right
 from dataclasses import dataclass, field
 from threading import Event, Thread
 
@@ -14,6 +15,7 @@ from app.broker import (
     TASK_QUEUE_NAME,
     TaskQueueMessage,
 )
+from app.broker.constants import WORK_QUEUE_PREFIX
 from app.broker.local_bbmb_client import DEFAULT_IO_TIMEOUT_SECONDS, NotFoundError
 from app.state import SQLiteStateStore
 from app.worker.activity import WorkerActivityMonitor
@@ -21,6 +23,8 @@ from app.worker.notification_triage import NotificationTriage
 from app.worker.runtime import build_completion_egress_messages
 
 HEARTBEATS = "chatting.heartbeats.v1"
+# Let a burst of messages and attachments reach the same active turn.
+FOLLOWUP_LIMIT = 8
 LOGGER = logging.getLogger(__name__)
 
 
@@ -32,6 +36,7 @@ class InboxCollector:
     pickup_timeout_seconds: int
     notification_triage: NotificationTriage | None = None
     capacity: int = 8
+    _last_queue: str = field(init=False, default="")
     _stop: Event = field(init=False, default_factory=Event)
     _thread: Thread | None = field(init=False, default=None)
     _triage_thread: Thread | None = field(init=False, default=None)
@@ -71,21 +76,55 @@ class InboxCollector:
             # An expired or uncertain delete is reconciled on redelivery.
             self.store.forget_delivery(row["guid"], row["receipt"])
 
-    def collect_once(self, queue: str = TASK_QUEUE_NAME) -> bool:
-        if queue == TASK_QUEUE_NAME and self.store.codex_quota_blocked():
+    def collect_available(self) -> None:
+        """Admit one new item per free slot and collect follow-ups for active turns."""
+        if self.store.codex_quota_blocked():
+            return
+        names = self.broker.list_available_queues("chatting.tasks.")
+        if not names:
+            return
+        running, waiting, blocked = self.store.work_item_slots()
+        free = max(0, self.capacity - len(running | waiting))
+        # Upgrade drain. The old handler must stop before v2 publishing starts.
+        if TASK_QUEUE_NAME in names:
+            # Drain the shared FIFO before starting any per-item ingress.
+            for _ in range(free):
+                if not self.collect_once():
+                    break
+            return
+        # BBMB returns sorted names. Start after the last admission even if
+        # that queue disappeared between snapshots.
+        start = bisect_right(names, self._last_queue)
+        for queue in names[start:] + names[:start]:
+            if not queue.startswith(WORK_QUEUE_PREFIX):
+                continue
+            item = queue.removeprefix(WORK_QUEUE_PREFIX)
+            if item in blocked:
+                continue
+            if item in running:
+                self.collect_once(queue, limit=FOLLOWUP_LIMIT)
+            elif free and item not in waiting and self.collect_once(queue, limit=1):
+                self._last_queue = queue
+                free -= 1
+
+    def collect_once(
+        self, queue: str = TASK_QUEUE_NAME, *, limit: int | None = None
+    ) -> bool:
+        if queue != HEARTBEATS and self.store.codex_quota_blocked():
             return False
-        wait = int(queue == TASK_QUEUE_NAME)
         expires = time.time() + self.pickup_timeout_seconds
         # Allow for a delayed request and BBMB's one-second expiry scan.
         if not self.store.begin_pickup(
-            queue, self.capacity, expires + wait + DEFAULT_IO_TIMEOUT_SECONDS + 2
+            queue,
+            self.capacity if limit is None else limit,
+            expires + DEFAULT_IO_TIMEOUT_SECONDS + 2,
         ):
             return False
         try:
             picked = self.broker.pickup_json(
                 queue,
                 timeout_seconds=self.pickup_timeout_seconds,
-                wait_seconds=wait,
+                wait_seconds=0,
             )
         except InvalidPickedPayload as error:
             self._quarantine(
@@ -103,6 +142,18 @@ class InboxCollector:
                 picked.guid,
                 picked.receipt,
                 "invalid_task",
+                json.dumps(picked.payload),
+            )
+            return True
+        if queue.startswith(WORK_QUEUE_PREFIX) and (
+            not task_message.work_item_id
+            or queue != WORK_QUEUE_PREFIX + task_message.work_item_id
+        ):
+            self._quarantine(
+                queue,
+                picked.guid,
+                picked.receipt,
+                "wrong_work_item",
                 json.dumps(picked.payload),
             )
             return True
@@ -164,9 +215,9 @@ class InboxCollector:
         while not self._stop.is_set():
             try:
                 self.acknowledge_completed()
-                heartbeat = self.collect_once(HEARTBEATS)
-                if not self.collect_once() and not heartbeat:
-                    self._stop.wait(1 if self.store.codex_quota_blocked() else 0.25)
+                self.collect_once(HEARTBEATS)
+                self.collect_available()
+                self._stop.wait(1.0)
             except Exception:  # noqa: BLE001
                 LOGGER.exception("worker_inbox_collection_failed")
                 self._stop.wait(1.0)

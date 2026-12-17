@@ -224,7 +224,7 @@ With `github_webhook_delivery_enabled: true`, filtering/watch/CI/dedupe state an
 the compact pending notification commit in one SQLite transaction. A failure
 rolls everything back so redelivery is safe. `github_webhook_pending` survives
 restart; the ordinary ingress loop assigns the item, records the ledger and
-publishes to `chatting.tasks.v1`, acknowledging the pending row after publication.
+publishes to `chatting.tasks.v2.<work_item_id>`, acknowledging the pending row after publication.
 Broker retries retain task identity and worker inbox dedupe prevents a second
 execution. Turning delivery off pauses pending notifications; it does not delete
 them or replay events previously received in logging-only mode.

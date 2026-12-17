@@ -339,7 +339,7 @@ def main() -> int:
         store=store,
         activity_monitor=activity_monitor,
         pickup_timeout_seconds=max(20, poll_timeout_seconds),
-        capacity=executor_pool_size + 1,
+        capacity=executor_pool_size,
         notification_triage=notification_triage_from_environment(db_path),
     )
     collector.start()

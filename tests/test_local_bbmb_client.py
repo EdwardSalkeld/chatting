@@ -56,6 +56,28 @@ class _FakeSocket:
 
 
 class LocalBBMBClientTests(unittest.TestCase):
+    def test_queue_discovery(self):
+        prefix = "chatting.tasks."
+        names = [prefix + "v2.item_a", prefix + "v2.item_b"]
+        sock = _FakeSocket(
+            [_frame(7, b"\0" + b"".join(map(_encode_string, names))), _frame(7, b"\0")]
+        )
+        with Client("localhost", socket_factory=lambda: sock) as client:
+            self.assertEqual(client.list_available_queues(prefix), names)
+            self.assertEqual(client.list_available_queues(prefix), [])
+        self.assertEqual(sock.sent, [_frame(7, _encode_string(prefix))] * 2)
+
+    def test_queue_discovery_rejects_partial_results(self):
+        for frame in [
+            _frame(7, b"\0" + _encode_string("x") + b"\0"),
+            _frame(7, b"\4"),
+            _frame(6, b"\0"),
+        ]:
+            sock = _FakeSocket([frame])
+            with Client("localhost", socket_factory=lambda: sock) as client:
+                with self.assertRaises(BBMBError):
+                    client.list_available_queues("jobs.")
+
     def test_address_parsing(self) -> None:
         for address, expected in (
             ("localhost", ("localhost", 9876)),

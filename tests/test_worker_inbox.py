@@ -416,6 +416,28 @@ class WorkerInboxTests(unittest.TestCase):
             "pending",
         )
 
+    def test_expired_followup_cannot_be_overtaken(self):
+        parent, first, second = [_telegram_task(n) for n in (1, 2, 3)]
+        self.store.stage_inbox_task(parent)
+        self.store.claim_next_inbox_task()
+        self.store.stage_inbox_task(
+            first, broker_guid="first", delivery=("queue", "old", 0)
+        )
+        self.store.stage_inbox_task(
+            second, broker_guid="second", delivery=("queue", "live", 10**12)
+        )
+        self.assertEqual(
+            self.store.claim_conversation_followups(parent_task_id=parent.task_id), []
+        )
+        self.store.stage_inbox_task(
+            first, broker_guid="first", delivery=("queue", "new", 10**12)
+        )
+        turns = self.store.claim_conversation_followups(parent_task_id=parent.task_id)
+        self.assertEqual(
+            [turn.task_message.task_id for turn in turns],
+            [first.task_id, second.task_id],
+        )
+
     def test_commands_stop_followup_claiming_without_overtaking(self) -> None:
         for command in ("/executor app-server", "/usage@MyBot"):
             with self.subTest(command=command), tempfile.TemporaryDirectory() as tmpdir:

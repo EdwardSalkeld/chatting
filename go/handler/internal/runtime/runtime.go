@@ -15,7 +15,7 @@ import (
 )
 
 const (
-	TaskQueueName      = "chatting.tasks.v1"
+	WorkQueuePrefix    = "chatting.tasks.v2."
 	HeartbeatQueueName = "chatting.heartbeats.v1"
 	// Attachments a task never claimed are reclaimed after this long.
 	telegramAttachmentMaxAge = 30 * 24 * time.Hour
@@ -87,7 +87,7 @@ func (runner *Runner) Run(ctx context.Context) error {
 	// it can take a moment longer to listen. Retry only connection refusal,
 	// with a bound so genuine startup failures are still surfaced.
 	for attempt := 0; ; attempt++ {
-		err := runner.broker.EnsureQueue(ctx, TaskQueueName)
+		err := runner.broker.EnsureQueue(ctx, HeartbeatQueueName)
 		if err == nil {
 			break
 		}
@@ -211,9 +211,11 @@ func (runner *Runner) PublishIngress(ctx context.Context) (int, error) {
 			if err != nil {
 				return published, err
 			}
-			queue := TaskQueueName
+			queue := WorkQueuePrefix + taskMessage.WorkItemID
 			if envelope.Source == "internal" && envelope.ReplyChannel.Type == "internal" && envelope.ReplyChannel.Target == "heartbeat" {
 				queue = HeartbeatQueueName
+			} else if taskMessage.WorkItemID == "" {
+				return published, errors.New("missing work item assignment")
 			}
 			if _, err := runner.broker.PublishJSON(ctx, queue, payload); err != nil {
 				return published, err

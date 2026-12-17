@@ -36,6 +36,8 @@ class _BBMBClientProtocol(Protocol):
 
     def __exit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None: ...
 
+    def list_available_queues(self, prefix: str) -> list[str]: ...
+
     def ensure_queue(self, queue_name: str) -> None: ...
 
     def add_message(self, queue_name: str, content: str) -> str: ...
@@ -72,6 +74,13 @@ class BBMBQueueAdapter:
             raise BrokerOperationError(
                 f"ensure_queue_failed:{queue_name}:{error}"
             ) from error
+
+    def list_available_queues(self, prefix: str) -> list[str]:
+        try:
+            with self._client_factory(self._address) as client:
+                return client.list_available_queues(prefix)
+        except Exception as error:
+            raise BrokerOperationError("queue discovery failed") from error
 
     def publish_json(self, queue_name: str, payload: dict[str, Any]) -> str:
         encoded = json.dumps(payload, sort_keys=True)

@@ -403,6 +403,35 @@ class SQLiteStateStore:
             work_items.migrate_identity(connection)
             token_usage.initialize(connection)
 
+    def work_item_slots(self) -> tuple[set[str], set[str], set[str]]:
+        """Return running, waiting and review-blocked items in one snapshot."""
+        running: set[str] = set()
+        waiting: set[str] = set()
+        blocked: set[str] = set()
+        with closing(self._connect()) as db:
+            for row in db.execute("""
+                SELECT w.work_item_id, w.state,
+                       json_extract(w.task_payload_json, '$.envelope.reply_channel.metadata.speculative_run') AS speculative,
+                       json_extract(w.task_payload_json, '$.envelope.source') AS source,
+                       EXISTS (SELECT 1 FROM admitted_tasks a WHERE a.task_id=w.task_id) AS admitted
+                FROM worker_inbox w
+                WHERE w.state IN ('pending','triage_pending','active','closing','quota_interrupted')
+                  AND w.parent_task_id IS NULL
+            """):
+                item = row["work_item_id"]
+                if row["state"] == "quota_interrupted":
+                    blocked.add(item)
+                elif row["state"] in ("active", "closing"):
+                    # Running supervisors retain ownership past broker expiry.
+                    running.add(item)
+                elif (
+                    row["admitted"]
+                    and row["source"] != "internal"
+                    and row["speculative"] is None
+                ):
+                    waiting.add(item)
+        return running, waiting - blocked, blocked
+
     def begin_pickup(self, queue: str, limit: int, deadline: float) -> bool:
         # A lost pickup reply may hide the head of the FIFO. Do not pass it
         # until its lease has expired, even across a manager restart.
@@ -1068,14 +1097,19 @@ class SQLiteStateStore:
                 parent_task_id = parent["parent_task_id"]
             rows = connection.execute(
                 """
-                SELECT * FROM admitted_tasks
-                WHERE NOT EXISTS (SELECT 1 FROM codex_quota_gate) AND conversation_id = ? AND state = 'pending' AND task_id != ?
+                SELECT w.*, EXISTS (SELECT 1 FROM admitted_tasks a WHERE a.task_id=w.task_id) AS admitted
+                FROM worker_inbox w
+                WHERE NOT EXISTS (SELECT 1 FROM codex_quota_gate)
+                  AND conversation_id = ? AND state IN ('pending','triage_pending') AND task_id != ?
                 ORDER BY staged_at ASC, task_id ASC
                 """,
                 (parent["conversation_id"], parent_task_id),
             ).fetchall()
             attached: list[InboxTask] = []
             for row in rows:
+                # Never attach a later turn ahead of a lease awaiting redelivery.
+                if not row["admitted"] or row["state"] == "triage_pending":
+                    break
                 message = TaskQueueMessage.from_dict(
                     json.loads(row["task_payload_json"])
                 )

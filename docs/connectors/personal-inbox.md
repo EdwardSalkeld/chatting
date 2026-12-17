@@ -7,7 +7,7 @@ The handler reads mail over JMAP, persists messages, and publishes
 classification requests to `chatting.personal-inbox.tasks.v1`. A worker thread
 asks Jev for a category and Codex for a summary/action/deadline. It returns data on
 `chatting.personal-inbox.results.v1`. The handler applies fixed policy and
-records every external effect. Personal mail never enters `chatting.tasks.v1` or
+records every external effect. Personal mail never enters ordinary work item queues or
 the general-purpose Codex executor.
 
 Jev also screens for authentication and account-access mail, including verification, one-time codes and password resets. A positive or uncertain auth assessment bypasses Codex summarisation, keeps the message in its current mailbox, and sends its type, sender, subject and a mail-client link (or message reference if a link is unavailable) to the action Telegram destination. If Jev fails, the existing fail-closed review path applies.
@@ -179,7 +179,7 @@ name alone when that name is unambiguous.
 
 Classification runs as a thread of the ordinary worker, not a separate service.
 It shares that process and its existing `TYPESAFE_API_KEY`, but not its
-executor: personal mail has its own queue and never enters `chatting.tasks.v1`.
+executor: personal mail has its own queue and never enters ordinary work item queues.
 
 The thread starts only when both of these are set, so the default is off:
 

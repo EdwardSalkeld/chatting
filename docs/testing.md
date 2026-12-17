@@ -22,7 +22,7 @@ Run one module with, for example, `uv run pytest tests/test_worker_runtime.py`.
 ## End-to-end tests
 
 The split-mode e2e tests start a real `bbmb-server` and Go handler. They skip
-unless `CHATTING_BBMB_SERVER_BIN` points at a `bbmb-server` binary. Point
+unless `CHATTING_BBMB_SERVER_BIN` points at a BBMB v17 or newer server binary. Point
 `CHATTING_E2E_HANDLER_BINARY` at a prebuilt handler to avoid `go run`
 start-up on every test:
 
