@@ -1,7 +1,7 @@
 import pytest
 from types import SimpleNamespace
 
-from app.ledger_extraction import future_automatic_payment_only, normalize_facts
+from app.ledger_extraction import normalize_facts, scheduled_automatic_payment_date
 from app import personal_inbox
 from app.worker.personal_inbox import prepare
 
@@ -10,22 +10,29 @@ from app.worker.personal_inbox import prepare
     "text,expected",
     [
         (
-            "Invoice generated 2026-12-11. Amount Due: €12.05. Payment will be taken automatically from the credit card on 2026-12-21.",
-            True,
+            "Invoice generated on 2026-12-11. Payment will be taken automatically from the credit card on 2026-12-21.",
+            "2026-12-21",
         ),
         (
-            "Amount Paid: £34.00. Payment will be taken automatically for the next renewal.",
-            False,
+            "Invoice generated on 2026-12-11. Payment will be taken automatically on 2026-02-30.",
+            None,
         ),
-        ("Order confirmed. Payment will be taken automatically on dispatch.", False),
-        ("Invoice issued. Amount due £10.", False),
+        (
+            "Payment was received. Payment will be taken automatically on 2026-12-21.",
+            None,
+        ),
+        (
+            "Payment will be taken automatically on 2026-12-21. Payment will be taken automatically on 2027-01-21.",
+            None,
+        ),
     ],
 )
-def test_future_automatic_payment_guard(text, expected):
-    assert future_automatic_payment_only(text) is expected
+def test_scheduled_automatic_date(text, expected):
+    assert scheduled_automatic_payment_date(text) == expected
 
 
-def test_unpaid_automatic_invoice_does_not_create_spend(monkeypatch):
+def test_invoice_recorded_with_scheduled_payment_date(monkeypatch):
+    body = "Invoice #1622000 generated 2026-12-11. Amount Due: €12.05. Payment will be taken automatically from the credit card on 2026-12-21."
     task = {
         "kind": "personal_inbox.ledger_extract.v1",
         "message_id": "invoice",
@@ -34,7 +41,7 @@ def test_unpaid_automatic_invoice_does_not_create_spend(monkeypatch):
             "from": "Ultra.cc",
             "subject": "Customer Invoice",
             "date": "2026-12-11T00:01:54Z",
-            "body": "Invoice generated 2026-12-11. Amount Due: €12.05. Payment will be taken automatically from the credit card on 2026-12-21.",
+            "body": body,
             "incomplete": False,
         },
     }
@@ -43,14 +50,34 @@ def test_unpaid_automatic_invoice_does_not_create_spend(monkeypatch):
         "jev_triage",
         lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
     )
+    answers = iter(
+        [
+            {
+                "relevant": True,
+                "order_reference": "1622000",
+                "order_update": True,
+                "attachment_review": False,
+                "attachment_quote": None,
+                "fields": {
+                    "merchant": "Ultra.cc",
+                    "amount": "12.05",
+                    "currency": "EUR",
+                    "date": "2026-12-11",
+                },
+            },
+            {
+                "decision": "supported",
+                "quote": "Invoice #1622000 generated 2026-12-11. Amount Due: €12.05.",
+            },
+        ]
+    )
     monkeypatch.setattr(
-        personal_inbox,
-        "codex_structured",
-        lambda *a, **k: pytest.fail("future debit should not reach extraction"),
+        personal_inbox, "codex_structured", lambda *a, **k: next(answers)
     )
     result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
-    assert result["relevant"] is False
-    assert result["fields"] == {}
+    assert result["relevant"] is True
+    assert result["order_reference"] == "1622000"
+    assert result["fields"]["date"] == "2026-12-21"
 
 
 def test_money_and_card_are_safe():

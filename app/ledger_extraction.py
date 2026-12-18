@@ -19,20 +19,23 @@ _ALLOWED = {
 }
 
 
-def future_automatic_payment_only(text: str) -> bool:
-    """Recognise a narrow advance notice, unless it also indicates payment occurred."""
-    future = re.search(
-        r"\b(?:payment|amount|charge)\s+will\s+be\s+(?:taken|charged|collected|debited)\s+automatically\b",
+def scheduled_automatic_payment_date(text: str) -> str | None:
+    """Extract an explicitly scheduled ISO payment date, if unambiguous."""
+    if re.search(
+        r"\b(?:paid|receipt|payment (?:was|has been|is) received)\b", text, re.I
+    ):
+        return None
+    dates = re.findall(
+        r"\bpayment\s+will\s+be\s+taken\s+automatically\b[^.\n]{0,160}?\bon\s+(\d{4}-\d{2}-\d{2})\b",
         text,
-        re.IGNORECASE,
+        re.I,
     )
-    paid = re.search(
-        r"\b(?:paid|receipt|order|charged|payment\s+(?:has\s+been|was|is)\s+(?:received|taken|processed|successful))\b",
-        text,
-        re.IGNORECASE,
-    )
-    invoice = re.search(r"\binvoice\b", text, re.IGNORECASE)
-    return bool(invoice and future and not paid)
+    if len(set(dates)) != 1:
+        return None
+    try:
+        return date.fromisoformat(dates[0]).isoformat()
+    except ValueError:
+        return None
 
 
 def normalize_facts(value: object) -> dict[str, Any]:
