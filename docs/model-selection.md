@@ -35,9 +35,12 @@ least 0.80 confidence and 0.80 low probability. The audit event records the
 selected tier, probabilities, model, and fallback reason. Manual high/low modes
 do not call Jev.
 
-Auto selection pins `jev-1.14.0` (the stable release behind `jev-latest` when
-this pin was introduced); inbox triage independently retains its `jev-1.13.0`
-pin. Update pins deliberately after evaluating their respective workloads.
+Auto selection and inbox triage both pin `jev-1.16.0`, TypeSafe's first
+long-term support release (supported until at least December 2028, with 12
+months' notice before retirement; see https://docs.typesafe.ai/models). The
+thresholds were tuned on `jev-1.14.0` and `jev-1.13.0` and have not been
+re-evaluated on 1.16. Update pins deliberately after evaluating their
+respective workloads.
 Shared response validation rejects invalid types, non-normalized distributions,
 non-maximal choices and confidence inconsistent with the documented formula
 (allowing rounding). For this binary Choice, confidence 0.80 corresponds to
