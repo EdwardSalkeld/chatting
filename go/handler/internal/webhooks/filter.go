@@ -419,9 +419,9 @@ func (f *Filter) workflowDecision(ctx context.Context, p filterPayload) (Decisio
 		}
 		if len(r.PullRequests) == 0 {
 			// Only an explicitly configured fallback may take unowned default-branch
-			// push failures. Track its own alert state so success does not announce
+			// push and chained workflow failures. Track its own alert state so success does not announce
 			// a recovery for a failure that was never sent to Alerts.
-			if f.UnownedFailureAlertChatID != "" && r.Event == "push" && p.Repository.DefaultBranch != "" && r.HeadBranch == p.Repository.DefaultBranch && r.ID > 0 && r.WorkflowID > 0 && r.RunNumber > 0 && r.RunAttempt > 0 && r.HeadSHA != "" {
+			if f.UnownedFailureAlertChatID != "" && (r.Event == "push" || r.Event == "workflow_run") && p.Repository.DefaultBranch != "" && r.HeadBranch == p.Repository.DefaultBranch && r.ID > 0 && r.WorkflowID > 0 && r.RunNumber > 0 && r.RunAttempt > 0 && r.HeadSHA != "" {
 				sharedKey := contracts.GitHubWorkflowHistoryKey(f.Login, p.Repository.FullName, r.WorkflowID, r.HeadSHA, r.Event, r.HeadBranch)
 				shared, err := f.Store.WebhookState(ctx, "workflow", sharedKey)
 				if err != nil {

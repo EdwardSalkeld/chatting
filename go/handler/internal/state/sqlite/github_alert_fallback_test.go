@@ -16,8 +16,12 @@ func TestUnownedWorkflowAlertFallback(t *testing.T) {
 	store := openTestStore(t)
 	alerts := ciOwner(t, store, "-555")
 	filter := &webhooks.Filter{Store: store, Login: "ExampleBot", DeliveryEnabled: true, UnownedFailureAlertChatID: "-555"}
-	body := func(id, number, attempt int, conclusion, branch string) []byte {
-		b, _ := json.Marshal(map[string]any{"action": "completed", "repository": map[string]string{"full_name": "O/R", "default_branch": "main"}, "workflow_run": map[string]any{"id": id, "workflow_id": 20, "run_number": number, "run_attempt": attempt, "head_sha": "abc", "conclusion": conclusion, "event": "push", "head_branch": branch}})
+	body := func(id, number, attempt int, conclusion, branch string, events ...string) []byte {
+		event := "push"
+		if len(events) > 0 {
+			event = events[0]
+		}
+		b, _ := json.Marshal(map[string]any{"action": "completed", "repository": map[string]string{"full_name": "O/R", "default_branch": "main"}, "workflow_run": map[string]any{"id": id, "workflow_id": 20, "run_number": number, "run_attempt": attempt, "head_sha": "abc", "conclusion": conclusion, "event": event, "head_branch": branch}})
 		return b
 	}
 	receive := func(b []byte, delivery, want string) *contracts.TaskQueueMessage {
@@ -40,6 +44,15 @@ func TestUnownedWorkflowAlertFallback(t *testing.T) {
 	receive(body(4, 4, 1, "success", "main"), "success", "unowned_workflow_success")
 	receive(body(7, 2, 2, "failure", "main"), "out-of-order", "superseded_workflow")
 	receive(body(5, 5, 1, "failure", "feature"), "feature", "workflow_missing_pr_context")
+	chained := body(8, 8, 1, "failure", "main", "workflow_run")
+	chainedNotice := receive(chained, "chained", "unowned_workflow_failure_alert")
+	chainedRoute, err := store.AssignTask(ctx, *chainedNotice)
+	if err != nil || chainedRoute.WorkItemID != alerts.WorkItemID {
+		t.Fatalf("chained alert route %+v %v", chainedRoute, err)
+	}
+	receive(chained, "chained-duplicate", "duplicate")
+	receive(body(9, 9, 1, "success", "main", "workflow_run"), "chained-recovery", "unowned_workflow_recovered_alert")
+	receive(body(10, 10, 1, "failure", "feature", "workflow_run"), "chained-feature", "workflow_missing_pr_context")
 	owner := ciOwner(t, store, "-777")
 	if err := store.RegisterRun(ctx, owner.TaskID, "https://github.com/o/r/actions/runs/6"); err != nil {
 		t.Fatal(err)
