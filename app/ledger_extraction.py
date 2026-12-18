@@ -19,6 +19,25 @@ _ALLOWED = {
 }
 
 
+def scheduled_automatic_payment_date(text: str) -> str | None:
+    """Extract an explicitly scheduled ISO payment date, if unambiguous."""
+    if re.search(
+        r"\b(?:paid|receipt|payment (?:was|has been|is) received)\b", text, re.I
+    ):
+        return None
+    dates = re.findall(
+        r"\bpayment\s+will\s+be\s+taken\s+automatically\b[^.\n]{0,160}?\bon\s+(\d{4}-\d{2}-\d{2})\b",
+        text,
+        re.I,
+    )
+    if len(set(dates)) != 1:
+        return None
+    try:
+        return date.fromisoformat(dates[0]).isoformat()
+    except ValueError:
+        return None
+
+
 def normalize_facts(value: object) -> dict[str, Any]:
     """Reject unsafe or malformed facts; unknown values remain absent."""
     if not isinstance(value, dict) or set(value) - _ALLOWED:
