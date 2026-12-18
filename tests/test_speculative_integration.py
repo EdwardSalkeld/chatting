@@ -148,3 +148,48 @@ def test_claim_prioritizes_normal_work_and_rechecks_quota(tmp_path):
     assert store.claim_next_inbox_task() is None
     store.set_speculative_enabled(True)
     assert store.claim_next_inbox_task().task_message.task_id == speculative
+
+
+def test_delivered_closing_followups_do_not_block_idle_speculation(tmp_path):
+    store = SQLiteStateStore(str(tmp_path / "state.db"))
+    store.record_codex_quota(
+        {
+            "ordinary_usage_allowed": True,
+            "windows": [
+                {"duration_minutes": 10080, "used_percent": 80, "resets_at": NOW + 100}
+            ],
+        },
+        NOW,
+    )
+    for task_id in ("root", "child", "grandchild"):
+        store.stage_inbox_task(message(task_id, {}))
+    with store._transaction() as db:
+        db.execute("UPDATE worker_inbox SET state='completed' WHERE task_id='root'")
+        db.execute(
+            "UPDATE worker_inbox SET state='closing', parent_task_id='root', reply_delivered_at='2026-01-01T00:00:00Z' WHERE task_id='child'"
+        )
+        db.execute(
+            "UPDATE worker_inbox SET state='closing', parent_task_id='child', reply_delivered_at='2026-01-01T00:00:00Z' WHERE task_id='grandchild'"
+        )
+    store.stage_inbox_task(message("normal", {}))
+    assert not tick(store, CONFIG, "http://handler", now=NOW)
+    with store._transaction() as db:
+        db.execute("UPDATE worker_inbox SET state='completed' WHERE task_id='normal'")
+        db.execute(
+            "UPDATE worker_inbox SET reply_delivered_at=NULL WHERE task_id='child'"
+        )
+    assert not tick(store, CONFIG, "http://handler", now=NOW)
+    with store._transaction() as db:
+        db.execute(
+            "UPDATE worker_inbox SET reply_delivered_at='2026-01-01T00:00:00Z', lease_owner='worker' WHERE task_id='child'"
+        )
+    assert not tick(store, CONFIG, "http://handler", now=NOW)
+    with store._transaction() as db:
+        db.execute("UPDATE worker_inbox SET lease_owner=NULL WHERE task_id='child'")
+    response = BytesIO(
+        json.dumps({"reminder": {"reminder_id": "rem_1", "revision": 1}}).encode()
+    )
+    with patch(
+        "app.worker.speculative_quota.urllib.request.urlopen", return_value=response
+    ):
+        assert tick(store, CONFIG, "http://handler", now=NOW)
