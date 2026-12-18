@@ -19,6 +19,22 @@ _ALLOWED = {
 }
 
 
+def future_automatic_payment_only(text: str) -> bool:
+    """Recognise a narrow advance notice, unless it also indicates payment occurred."""
+    future = re.search(
+        r"\b(?:payment|amount|charge)\s+will\s+be\s+(?:taken|charged|collected|debited)\s+automatically\b",
+        text,
+        re.IGNORECASE,
+    )
+    paid = re.search(
+        r"\b(?:paid|receipt|order|charged|payment\s+(?:has\s+been|was|is)\s+(?:received|taken|processed|successful))\b",
+        text,
+        re.IGNORECASE,
+    )
+    invoice = re.search(r"\binvoice\b", text, re.IGNORECASE)
+    return bool(invoice and future and not paid)
+
+
 def normalize_facts(value: object) -> dict[str, Any]:
     """Reject unsafe or malformed facts; unknown values remain absent."""
     if not isinstance(value, dict) or set(value) - _ALLOWED:
