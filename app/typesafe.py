@@ -11,8 +11,8 @@ import urllib.request
 from typing import Any
 
 ENDPOINT = "https://api.typesafe.ai/v1/systemone"
-MODEL = "jev-1.13.0"
-ROUTING_MODEL = "jev-1.14.0"
+MODEL = "jev-1.16.0"
+ROUTING_MODEL = "jev-1.16.0"
 MAX_RESPONSE_BYTES = 1_000_000
 LOGGER = logging.getLogger(__name__)
 
