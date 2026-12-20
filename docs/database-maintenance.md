@@ -37,7 +37,7 @@ and all cleanup SQL belong to this repository.
 
 One retention window applies to run/audit/activity diagnostics, acknowledged
 outbox entries, and handler delivery/deduplication history. Worker maintenance
-strips duplicate audit transcripts, expires old diagnostics, and deletes
+expires old diagnostics and deletes
 acknowledged outbox entries whose last update is older than that window.
 Unacknowledged sends, unfinished inbox work and active handler task-ledger
 entries are protected regardless of age. The handler's optional legacy
@@ -105,10 +105,13 @@ Dead letters expire with their run diagnostics, using the same retention window
 and protection for unfinished inbox tasks. Previously orphaned dead letters
 older than the cutoff are also pruned.
 
-Deploy the writer change before stripping transcripts. The strip command can be
-repeated after supervisors running older code finish, to catch any late audit
-copies. The built-in worker maintenance task repeats it before each prune for
-this reason.
+Scheduled maintenance no longer scans audit history for duplicate transcripts.
+If upgrading from a writer that stored stdout or stderr in audit records, wait
+for older supervisors to finish, then run the strip command once. A successful
+scheduled cleanup on the previous version after those writers finished also
+covers this step. The explicit command still reports `audit_transcripts_removed`,
+which no longer appears in scheduled cleanup counts.
+
 Use `--batch-size` to adjust the default 100 rows per transaction; it and the
 retention period must be positive integers.
 

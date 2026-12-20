@@ -237,16 +237,24 @@ def test_worker_delivery_cleanup_keeps_pending_recent_and_active_sends(database)
     } == {"pending", "active", "recent"}
 
 
+def test_scheduled_maintenance_leaves_legacy_transcripts_for_explicit_cleanup(database):
+    add_run(database, "legacy", "2026-10-01T00:00:00Z", "active")
+    counts = maintain_worker(database, retention_days=14)
+
+    assert "audit_transcripts_removed" not in counts
+    assert strip_audit_transcripts(database) == 1
+    assert strip_audit_transcripts(database) == 0
+
+
 def test_scheduled_maintenance_reports_each_phase(database, caplog):
     caplog.set_level("INFO", logger="app.state.maintenance")
     counts = maintain_worker(database, retention_days=14)
     messages = [r.message for r in caplog.records if r.name == "app.state.maintenance"]
-    assert len(messages) == len(counts) == 6
+    assert len(messages) == len(counts) == 5
     for phase in counts:
         message = next(m for m in messages if f"phase={phase} " in m)
         assert "status=ok" in message
-        expected_batches = 0 if phase == "audit_transcripts_removed" else 1
-        assert f"batches={expected_batches}" in message
+        assert "batches=1" in message
 
 
 def test_phase_separates_wait_and_hold_across_batches(database, caplog, monkeypatch):
