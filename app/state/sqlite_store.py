@@ -916,9 +916,19 @@ class SQLiteStateStore:
 
     def claim_next_inbox_task(self) -> InboxTask | None:
         """Atomically lease the oldest runnable task, one per work item."""
-        now = format_utc(datetime.now(timezone.utc))
-        lease_owner = uuid.uuid4().hex
+        from app.worker.speculative_quota import eligible_quota
+
         with self._transaction() as connection:
+            # A negative result can wait for the next tick. Always select the
+            # actual winner under the write lock, even if another slot raced us.
+            candidate = connection.execute(
+                """SELECT 1 FROM admitted_tasks
+                   WHERE state IN ('pending', 'closing') AND lease_owner IS NULL
+                     AND (state = 'pending' OR parent_task_id IS NULL)
+                   LIMIT 1"""
+            ).fetchone()
+            if candidate is None:
+                return None
             connection.execute("BEGIN IMMEDIATE")
             blocked = (
                 connection.execute(
@@ -926,19 +936,7 @@ class SQLiteStateStore:
                 ).fetchone()
                 is not None
             )
-            from app.worker.speculative_quota import eligible
-
-            quota = connection.execute(
-                "SELECT snapshot_json, observed_at FROM codex_quota_snapshot WHERE id = 1"
-            ).fetchone()
-            speculative_allowed = bool(
-                quota
-                and eligible(
-                    json.loads(quota["snapshot_json"]),
-                    quota["observed_at"],
-                    time.time(),
-                )
-            )
+            speculative_allowed = eligible_quota(connection, time.time()) is not None
             row = connection.execute(
                 """
                 SELECT candidate.* FROM admitted_tasks AS candidate
@@ -984,6 +982,8 @@ class SQLiteStateStore:
             ).fetchone()
             if row is None:
                 return None
+            now = format_utc(datetime.now(timezone.utc))
+            lease_owner = uuid.uuid4().hex
             claimed_state = str(row["state"])
             connection.execute(
                 """

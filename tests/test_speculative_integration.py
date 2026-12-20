@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from datetime import datetime, timezone
 from io import BytesIO
 from unittest.mock import patch
@@ -38,6 +39,14 @@ def message(task_id, metadata):
             dedupe_key=task_id,
         ),
     )
+
+
+def test_ineligible_quota_skips_competing_writer(tmp_path):
+    store = SQLiteStateStore(str(tmp_path / "state.db"))
+    store.record_codex_quota({"ordinary_usage_allowed": False}, NOW)
+    with sqlite3.connect(store.db_path) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert not tick(store, CONFIG, "http://handler", now=NOW)
 
 
 def test_handler_submission_is_idempotent_and_waits_for_completion(tmp_path):

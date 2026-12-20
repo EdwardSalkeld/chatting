@@ -199,6 +199,21 @@ class WorkerInboxTests(unittest.TestCase):
         assert claimed_followup is not None
         self.assertEqual(claimed_followup.task_message.task_id, followup.task_id)
 
+    def test_idle_claim_skips_competing_writer_and_sees_next_task(self) -> None:
+        with sqlite3.connect(self.db_path) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            self.assertIsNone(self.store.claim_next_inbox_task())
+
+        task = _telegram_task(1)
+        self.store.stage_inbox_task(task)
+        claimed = self.store.claim_next_inbox_task()
+        assert claimed is not None
+        self.assertEqual(claimed.task_message.task_id, task.task_id)
+
+        with sqlite3.connect(self.db_path) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            self.assertIsNone(self.store.claim_next_inbox_task())
+
     def test_simultaneous_claims_do_not_take_same_work_item(self) -> None:
         store = self.store
         first = _telegram_task(1)

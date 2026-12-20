@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Sequence
 import math
 import random
+import sqlite3
 import json
 import time
 import uuid
@@ -73,6 +74,17 @@ def choose_pair(
     )
 
 
+def eligible_quota(db: sqlite3.Connection, now: float) -> sqlite3.Row | None:
+    quota = db.execute(
+        "SELECT snapshot_json, observed_at FROM codex_quota_snapshot WHERE id=1"
+    ).fetchone()
+    if quota and eligible(
+        json.loads(quota["snapshot_json"]), quota["observed_at"], now
+    ):
+        return quota
+    return None
+
+
 def tick(store, config: dict, handler_url: str, *, now: float | None = None) -> bool:
     """Create at most one durable handler reminder; safe to retry after a crash."""
     now = time.time() if now is None else now
@@ -99,11 +111,12 @@ def tick(store, config: dict, handler_url: str, *, now: float | None = None) -> 
     ):
         raise ValueError("invalid speculative job")
     with store._transaction() as db:
+        # Most polls are outside the quota window. Recheck after taking the lock.
+        if eligible_quota(db, now) is None:
+            return False
         db.execute("BEGIN IMMEDIATE")
-        quota = db.execute("SELECT * FROM codex_quota_snapshot WHERE id=1").fetchone()
-        if not quota or not eligible(
-            json.loads(quota["snapshot_json"]), quota["observed_at"], now
-        ):
+        quota = eligible_quota(db, now)
+        if quota is None:
             return False
         # Delivered follow-ups can remain closing after their parent finishes;
         # the root task still blocks speculation while it is runnable or active.
