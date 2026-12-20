@@ -198,7 +198,8 @@ class WorkerRuntimeTests(unittest.TestCase):
         )
         detail = self._audit_detail()
         self.assertEqual(detail["egress_message_count"], 1)
-        self.assertEqual(detail["maintenance"]["audit_transcripts_removed"], 0)
+        self.assertNotIn("audit_transcripts_removed", detail["maintenance"])
+        self.assertEqual(detail["maintenance"]["egress_outbox"], 0)
 
     def test_successful_task_emits_completion_only_and_streams_output(self) -> None:
         executor = StreamingExecutor(

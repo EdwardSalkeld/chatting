@@ -183,8 +183,7 @@ def maintain_worker(
 ) -> dict[str, int]:
     if retention_days <= 0:
         raise ValueError("retention days must be positive")
-    counts = {"audit_transcripts_removed": strip_audit_transcripts(connection)}
-    counts.update(prune_worker_diagnostics(connection, retention_days=retention_days))
+    counts = prune_worker_diagnostics(connection, retention_days=retention_days)
     cutoff = format_utc(datetime.now(timezone.utc) - timedelta(days=retention_days))
     counts["egress_outbox"] = 0
     with _phase("egress_outbox") as timing:
