@@ -148,7 +148,7 @@ class Supervisor:
                         raise
                     # The connection closes and rolls back the failed claim.
                     # Leave the slot idle so the next manager tick retries.
-                    LOGGER.warning("supervisor_claim_busy slot=%s", self.slot)
+                    LOGGER.warning("supervisor_claim_busy")
                     inbox_task = None
                 if inbox_task is not None:
                     self.task_id = inbox_task.task_message.task_id
@@ -190,7 +190,11 @@ class Supervisor:
                 handler_egress_url=self.settings["handler_egress_url"],
             )
         except Exception as exc:
-            LOGGER.exception("supervisor_task_failed slot=%s", self.slot)
+            LOGGER.error(
+                "supervisor_task_failed task_id=%s error_type=%s",
+                self.task_id,
+                type(exc).__name__,
+            )
             with self.lock:
                 # Do not release uncertain work for another slot to repeat.
                 self.error = str(exc)
@@ -278,28 +282,27 @@ class SupervisorPool:
         settings_path = self.directory / f"supervisor-{slot}.json"
         settings_path.write_text(json.dumps(self.settings), encoding="utf-8")
         settings_path.chmod(0o600)
-        log_path = self.directory / f"supervisor-{slot}.log"
-        with log_path.open("ab") as log:
-            child = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-m",
-                    "app.worker.supervisor",
-                    "--slot",
-                    str(slot),
-                    "--directory",
-                    str(self.directory),
-                ],
-                stdin=subprocess.DEVNULL,
-                stdout=log,
-                stderr=log,
-                start_new_session=True,
-            )
+        # Inherit the service streams directly so logging survives manager restarts.
+        child = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "app.worker.supervisor",
+                "--slot",
+                str(slot),
+                "--directory",
+                str(self.directory),
+            ],
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
         self.children.append(child)
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             if child.poll() is not None:
-                raise SupervisorError(f"supervisor {slot} exited; inspect {log_path}")
+                raise SupervisorError(
+                    f"supervisor {slot} exited with code {child.returncode}"
+                )
             try:
                 self.status(slot)
                 return
@@ -362,7 +365,6 @@ class SupervisorPool:
 def main() -> int:
     from app.worker.main import _configure_logging
 
-    _configure_logging()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--slot", type=int)
     parser.add_argument("--directory", required=True, type=Path)
@@ -372,6 +374,7 @@ def main() -> int:
         help="Drain and stop slots after stopping the manager.",
     )
     args = parser.parse_args()
+    _configure_logging(slot=args.slot)
     if args.shutdown:
         paths = sorted(args.directory.glob("supervisor-*.sock"))
         if not paths:

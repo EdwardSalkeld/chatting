@@ -219,10 +219,10 @@ class MainWorkerTests(unittest.TestCase):
         with self.assertLogs("app.worker.main", level="WARNING") as captured:
             _log_worker_processed(task_id="task:1", result=result)
         self.assertEqual(len(captured.output), 1)
+        self.assertNotIn("executor down", captured.output[0])
         for field in (
             "result_status=dead_letter",
             "reason_codes=retry_exhausted",
             "attempt_count=2",
-            "error_summary=RuntimeError: executor down",
         ):
             self.assertIn(field, captured.output[0])

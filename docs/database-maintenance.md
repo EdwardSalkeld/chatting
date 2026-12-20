@@ -54,7 +54,8 @@ the normal internal task path.
 ## Diagnosing worker contention
 
 Scheduled worker cleanup runs in a supervisor. Look for
-`worker_maintenance_phase` in `<worker-db-path>.supervisors/supervisor-<slot>.log`.
+`worker_maintenance_phase` in the worker service journal or worker stderr.
+The `slot` field identifies the supervisor.
 Each phase emits one summary after releasing its last transaction. The phase
 names match the existing `worker_database_maintenance` cleanup counts.
 
