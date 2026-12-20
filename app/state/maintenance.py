@@ -2,10 +2,81 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 
 from app.timefmt import format_utc
+
+LOGGER = logging.getLogger(__name__)
+
+
+@dataclass
+class _Timing:
+    batches: int = 0
+    wait: float = 0
+    max_wait: float = 0
+    hold: float = 0
+    max_hold: float = 0
+    longest_start: datetime | None = None
+
+    @contextmanager
+    def batch(self, connection: sqlite3.Connection) -> Iterator[None]:
+        acquired = None
+        wall_start = None
+        try:
+            with connection:
+                start = monotonic()
+                try:
+                    connection.execute("BEGIN IMMEDIATE")
+                finally:
+                    finished = monotonic()
+                    waited = finished - start
+                    self.wait += waited
+                    self.max_wait = max(self.max_wait, waited)
+                acquired = finished
+                wall_start = datetime.now(timezone.utc)
+                self.batches += 1
+                yield
+        finally:
+            # Include commit or rollback. A failed BEGIN only contributes wait time.
+            if acquired is not None:
+                held = monotonic() - acquired
+                self.hold += held
+                if held > self.max_hold:
+                    self.max_hold = held
+                    self.longest_start = wall_start
+
+
+@contextmanager
+def _phase(name: str) -> Iterator[_Timing]:
+    timing = _Timing()
+    start = monotonic()
+    status = "ok"
+    try:
+        yield timing
+    except Exception as exc:
+        status = getattr(exc, "sqlite_errorname", type(exc).__name__)
+        raise
+    finally:
+        LOGGER.log(
+            logging.INFO if status == "ok" else logging.WARNING,
+            "worker_maintenance_phase phase=%s status=%s batches=%d elapsed_ms=%.3f "
+            "wait_ms=%.3f max_wait_ms=%.3f hold_ms=%.3f max_hold_ms=%.3f longest_start=%s",
+            name,
+            status,
+            timing.batches,
+            (monotonic() - start) * 1000,
+            timing.wait * 1000,
+            timing.max_wait * 1000,
+            timing.hold * 1000,
+            timing.max_hold * 1000,
+            timing.longest_start.isoformat() if timing.longest_start else "-",
+        )
 
 
 def strip_audit_transcripts(
@@ -14,34 +85,34 @@ def strip_audit_transcripts(
     """Remove only persisted stdout/stderr; restartable with bounded write locks."""
     if batch_size <= 0:
         raise ValueError("batch_size must be positive")
-    high_water = connection.execute(
-        "SELECT COALESCE(max(event_id), 0) FROM audit_events"
-    ).fetchone()[0]
-    after_id = 0
-    changed = 0
-    while after_id < high_water:
-        with connection:
-            connection.execute("BEGIN IMMEDIATE")
-            ids = connection.execute(
-                """SELECT event_id FROM audit_events
-                   WHERE event_id > ? AND event_id <= ?
-                   ORDER BY event_id LIMIT ?""",
-                (after_id, high_water, batch_size),
-            ).fetchall()
-            if not ids:
-                break
-            last_id = ids[-1][0]
-            changed += connection.execute(
-                """UPDATE audit_events
-                   SET detail_json = json_remove(detail_json,
-                       '$.execution_result.stdout', '$.execution_result.stderr')
-                   WHERE event_id > ? AND event_id <= ? AND (
-                       json_type(detail_json, '$.execution_result.stdout') IS NOT NULL
-                       OR json_type(detail_json, '$.execution_result.stderr') IS NOT NULL
-                   )""",
-                (after_id, last_id),
-            ).rowcount
-        after_id = last_id
+    with _phase("audit_transcripts_removed") as timing:
+        high_water = connection.execute(
+            "SELECT COALESCE(max(event_id), 0) FROM audit_events"
+        ).fetchone()[0]
+        after_id = 0
+        changed = 0
+        while after_id < high_water:
+            with timing.batch(connection):
+                ids = connection.execute(
+                    """SELECT event_id FROM audit_events
+                       WHERE event_id > ? AND event_id <= ?
+                       ORDER BY event_id LIMIT ?""",
+                    (after_id, high_water, batch_size),
+                ).fetchall()
+                if not ids:
+                    break
+                last_id = ids[-1][0]
+                changed += connection.execute(
+                    """UPDATE audit_events
+                       SET detail_json = json_remove(detail_json,
+                           '$.execution_result.stdout', '$.execution_result.stderr')
+                       WHERE event_id > ? AND event_id <= ? AND (
+                           json_type(detail_json, '$.execution_result.stdout') IS NOT NULL
+                           OR json_type(detail_json, '$.execution_result.stderr') IS NOT NULL
+                       )""",
+                    (after_id, last_id),
+                ).rowcount
+            after_id = last_id
     return changed
 
 
@@ -91,18 +162,18 @@ def prune_worker_diagnostics(
     }
     counts = {}
     for table, predicate in predicates.items():
-        deleted = 0
-        while True:
-            with connection:
-                connection.execute("BEGIN IMMEDIATE")
-                count = connection.execute(
-                    f"DELETE FROM {table} WHERE rowid IN "
-                    f"(SELECT rowid FROM {table} WHERE {predicate} LIMIT ?)",
-                    (cutoff, batch_size),
-                ).rowcount
-            deleted += count
-            if count < batch_size:
-                break
+        with _phase(table) as timing:
+            deleted = 0
+            while True:
+                with timing.batch(connection):
+                    count = connection.execute(
+                        f"DELETE FROM {table} WHERE rowid IN "
+                        f"(SELECT rowid FROM {table} WHERE {predicate} LIMIT ?)",
+                        (cutoff, batch_size),
+                    ).rowcount
+                deleted += count
+                if count < batch_size:
+                    break
         counts[table] = deleted
     return counts
 
@@ -116,19 +187,19 @@ def maintain_worker(
     counts.update(prune_worker_diagnostics(connection, retention_days=retention_days))
     cutoff = format_utc(datetime.now(timezone.utc) - timedelta(days=retention_days))
     counts["egress_outbox"] = 0
-    while True:
-        with connection:
-            connection.execute("BEGIN IMMEDIATE")
-            deleted = connection.execute(
-                """DELETE FROM egress_outbox WHERE rowid IN (
-                    SELECT rowid FROM egress_outbox
-                    WHERE publish_state = 'acked' AND julianday(updated_at) < julianday(?)
-                      AND NOT EXISTS (SELECT 1 FROM worker_inbox AS inbox
-                        WHERE inbox.task_id = egress_outbox.task_id AND inbox.state != 'completed')
-                    LIMIT 100)""",
-                (cutoff,),
-            ).rowcount
-        counts["egress_outbox"] += deleted
-        if deleted < 100:
-            break
+    with _phase("egress_outbox") as timing:
+        while True:
+            with timing.batch(connection):
+                deleted = connection.execute(
+                    """DELETE FROM egress_outbox WHERE rowid IN (
+                        SELECT rowid FROM egress_outbox
+                        WHERE publish_state = 'acked' AND julianday(updated_at) < julianday(?)
+                          AND NOT EXISTS (SELECT 1 FROM worker_inbox AS inbox
+                            WHERE inbox.task_id = egress_outbox.task_id AND inbox.state != 'completed')
+                        LIMIT 100)""",
+                    (cutoff,),
+                ).rowcount
+            counts["egress_outbox"] += deleted
+            if deleted < 100:
+                break
     return counts

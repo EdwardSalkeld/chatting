@@ -235,3 +235,44 @@ def test_worker_delivery_cleanup_keeps_pending_recent_and_active_sends(database)
     assert {
         row[0] for row in database.execute("SELECT event_id FROM egress_outbox")
     } == {"pending", "active", "recent"}
+
+
+def test_scheduled_maintenance_reports_each_phase(database, caplog):
+    caplog.set_level("INFO", logger="app.state.maintenance")
+    counts = maintain_worker(database, retention_days=14)
+    messages = [r.message for r in caplog.records if r.name == "app.state.maintenance"]
+    assert len(messages) == len(counts) == 6
+    for phase in counts:
+        message = next(m for m in messages if f"phase={phase} " in m)
+        assert "status=ok" in message
+        expected_batches = 0 if phase == "audit_transcripts_removed" else 1
+        assert f"batches={expected_batches}" in message
+
+
+def test_phase_separates_wait_and_hold_across_batches(database, caplog, monkeypatch):
+    add_run(database, "a", "2026-10-01T00:00:00Z")
+    add_run(database, "b", "2026-10-02T00:00:00Z")
+    caplog.set_level("INFO", logger="app.state.maintenance")
+    # Phase start, two batches (begin, acquired, committed), phase end.
+    clock = iter([0, 1, 3, 7, 8, 9, 15, 16])
+    monkeypatch.setattr("app.state.maintenance.monotonic", lambda: next(clock))
+    assert strip_audit_transcripts(database, batch_size=1) == 2
+    assert len(caplog.records) == 1
+    message = caplog.records[0].message
+    assert "batches=2 elapsed_ms=16000.000" in message
+    assert "wait_ms=3000.000 max_wait_ms=2000.000" in message
+    assert "hold_ms=10000.000 max_hold_ms=6000.000" in message
+    assert "longest_start=-" not in message
+
+
+def test_phase_reports_busy_without_claiming_a_lock(database, caplog):
+    path = database.execute("PRAGMA database_list").fetchone()[2]
+    database.execute("PRAGMA busy_timeout=0")
+    with sqlite3.connect(path) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            maintain_worker(database, retention_days=14)
+    assert "phase=run_records status=SQLITE_BUSY" in caplog.text
+    assert "batches=0" in caplog.text
+    assert "hold_ms=0.000" in caplog.text
+    assert not database.in_transaction

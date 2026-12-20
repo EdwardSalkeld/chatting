@@ -51,6 +51,24 @@ failures use the ordinary supervisor failure reporting; the next scheduled task
 can safely repeat maintenance. Broker delivery, task IDs and deduplication use
 the normal internal task path.
 
+## Diagnosing worker contention
+
+Scheduled worker cleanup runs in a supervisor. Look for
+`worker_maintenance_phase` in `<worker-db-path>.supervisors/supervisor-<slot>.log`.
+Each phase emits one summary after releasing its last transaction. The phase
+names match the existing `worker_database_maintenance` cleanup counts.
+
+- `elapsed_ms` covers the whole phase. `batches` counts successful acquisitions,
+  including empty batches and batches that subsequently roll back.
+- `wait_ms` and `max_wait_ms` measure total and longest time spent in
+  `BEGIN IMMEDIATE`, including unsuccessful attempts.
+- `hold_ms` and `max_hold_ms` measure total and longest time from acquisition
+  through commit or rollback. These are wall-duration estimates of writer
+  occupancy. Compare `longest_start` (UTC) and `max_hold_ms` with the time of
+  a competing operation. A dash means no hold was measured.
+- `status` is `ok` or the SQLite error name or exception type. A failed phase
+  still reports timings and propagates the error.
+
 ## Explicit maintenance commands
 
 Run these commands as the database's owning user when a one-off cleanup is useful.
