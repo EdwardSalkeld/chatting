@@ -70,14 +70,13 @@ def _log_worker_processed(*, task_id: str, result) -> None:
     if result.run_record.result_status in {"execution_error", "dead_letter"}:
         LOGGER.warning(
             "worker_processed run_id=%s task_id=%s egress_messages=%s result_status=%s "
-            "reason_codes=%s attempt_count=%s error_summary=%s",
+            "reason_codes=%s attempt_count=%s",
             result.run_record.run_id,
             task_id,
             len(result.egress_messages),
             result.run_record.result_status,
             ",".join(result.reason_codes) if result.reason_codes else "none",
             result.attempt_count,
-            result.error_summary or "unknown_error",
         )
         return
     LOGGER.info(
@@ -89,12 +88,13 @@ def _log_worker_processed(*, task_id: str, result) -> None:
     )
 
 
-def _configure_logging() -> None:
+def _configure_logging(*, slot: int | None = None) -> None:
     if logging.getLogger().handlers:
         return
+    context = f" slot={slot}" if slot is not None else ""
     logging.basicConfig(
         level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        format=f"%(asctime)s %(levelname)s %(name)s{context} %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S%z",
     )
 

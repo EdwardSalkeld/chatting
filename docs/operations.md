@@ -165,10 +165,16 @@ acknowledges it.
 
 Supervisors live in `<absolute db_path>.supervisors`, which must be a
 private, persistent directory owned by the worker user, and short enough for
-Unix socket paths. Slot N uses `supervisor-N.sock`, a slot lock, a config
-snapshot and a log there. The manager discovers existing slots before
+Unix socket paths. Slot N uses `supervisor-N.sock`, a slot lock and a config
+snapshot there. The manager discovers existing slots before
 recovering abandoned inbox claims, and never reclaims work owned by a live
 supervisor.
+
+Supervisors inherit worker stdout and stderr. Their log lines include `slot=N`
+in the worker service journal. When launching manually, keep the output streams
+available across manager restarts. A pipe reader waiting for EOF can otherwise
+wait for surviving supervisors. Existing per-slot logs from older versions
+are left untouched.
 
 Changing the pool size drains surplus slots. Config, environment or runtime
 changes take effect by replacing idle supervisors; busy ones finish their

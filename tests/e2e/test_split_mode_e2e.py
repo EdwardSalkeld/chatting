@@ -247,19 +247,22 @@ class SplitModeE2ETests(unittest.TestCase):
                 )
                 wait_for_port("127.0.0.1", egress_http_port, timeout_seconds=30.0)
 
-                worker_proc = subprocess.Popen(
-                    [
-                        sys.executable,
-                        "-m",
-                        "app.worker.main",
-                        "--config",
-                        str(worker_config_path),
-                    ],
-                    cwd=repo_root,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
+                # Supervisors outlive the manager, so a pipe would stay open.
+                worker_log = temp_root / "worker.log"
+                with worker_log.open("w") as output:
+                    worker_proc = subprocess.Popen(
+                        [
+                            sys.executable,
+                            "-m",
+                            "app.worker.main",
+                            "--config",
+                            str(worker_config_path),
+                        ],
+                        cwd=repo_root,
+                        stdout=output,
+                        stderr=subprocess.STDOUT,
+                        text=True,
+                    )
 
                 # Manager ticks do not wait for executors. A fixed tick count
                 # can stop collection before both tasks are claimed under load.
@@ -295,7 +298,7 @@ class SplitModeE2ETests(unittest.TestCase):
                     time.sleep(0.05)
                 if worker_proc.poll() is None:
                     worker_proc.terminate()
-                worker_out, worker_err = worker_proc.communicate(timeout=15)
+                worker_proc.wait(timeout=15)
                 handler_proc.terminate()
                 handler_out, handler_err = handler_proc.communicate(timeout=15)
             finally:
@@ -318,6 +321,7 @@ class SplitModeE2ETests(unittest.TestCase):
 
                 stop_test_supervisors(worker_db_path)
 
+            logs = worker_log.read_text()
             # The handler runs until we terminate it, so a clean self-exit (0)
             # or the SIGTERM we send are both fine; anything else is a crash.
             self.assertIn(
@@ -328,7 +332,7 @@ class SplitModeE2ETests(unittest.TestCase):
             self.assertIn(
                 worker_proc.returncode,
                 (0, -signal.SIGTERM),
-                msg=f"worker exited non-zero\nstdout:\n{worker_out}\nstderr:\n{worker_err}",
+                msg=f"worker exited non-zero\n{logs}",
             )
 
             succeeded = {
@@ -336,7 +340,10 @@ class SplitModeE2ETests(unittest.TestCase):
                 for run in SQLiteStateStore(str(worker_db_path)).list_runs()
                 if run.result_status == "success"
             }
-            logs = f"stdout:\n{worker_out}\nstderr:\n{worker_err}"
+            self.assertRegex(logs, r"slot=\d+ worker_processed run_id=")
+            self.assertFalse(
+                list(Path(f"{worker_db_path}.supervisors").glob("supervisor-*.log"))
+            )
             cron_runs = sorted(
                 e for e in succeeded if e.startswith("cron:ci-split-smoke:")
             )
