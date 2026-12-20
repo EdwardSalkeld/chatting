@@ -11,7 +11,7 @@ from app.broker import InvalidPickedPayload, PickedMessage, TaskQueueMessage
 from app.models import AttachmentRef, ReplyChannel, TaskEnvelope
 from app.state import SQLiteStateStore
 from app.worker.activity import WorkerActivityMonitor
-from app.worker.inbox import InboxCollector
+from app.worker.inbox import HEARTBEATS, InboxCollector
 
 
 def _telegram_task(
@@ -54,6 +54,52 @@ class WorkerInboxTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.db_path = str(Path(tmp.name) / "worker.db")
         self.store = SQLiteStateStore(self.db_path)
+
+    def test_idle_heartbeat_skips_locked_writer_then_collects_during_quota_pause(self):
+        self.store.block_codex_quota()
+        broker = Mock()
+        broker.list_available_queues.side_effect = [
+            [HEARTBEATS + ".other"],
+            [HEARTBEATS],
+        ]
+        collector = InboxCollector(
+            broker, self.store, WorkerActivityMonitor(store=self.store), 20
+        )
+        with sqlite3.connect(self.db_path) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            self.assertFalse(collector.collect_once(HEARTBEATS))
+        broker.pickup_json.assert_not_called()
+
+        envelope = replace(
+            _telegram_task(1).envelope,
+            source="internal",
+            reply_channel=ReplyChannel(type="internal", target="heartbeat"),
+            content="internal heartbeat ping",
+        )
+        task = TaskQueueMessage.from_envelope(envelope, trace_id="trace:heartbeat")
+        broker.pickup_json.return_value = PickedMessage(
+            guid="ping", receipt="r", payload=task.to_dict()
+        )
+        self.assertTrue(collector.collect_once(HEARTBEATS))
+        broker.pickup_json.assert_called_once_with(
+            HEARTBEATS, timeout_seconds=20, wait_seconds=0
+        )
+        self.assertEqual(
+            self.store.claim_next_inbox_task().task_message.task_id, task.task_id
+        )
+
+    def test_stale_heartbeat_availability_releases_guard_but_timeout_preserves_it(self):
+        broker = Mock()
+        broker.list_available_queues.return_value = [HEARTBEATS]
+        broker.pickup_json.side_effect = [None, TimeoutError()]
+        collector = InboxCollector(
+            broker, self.store, WorkerActivityMonitor(store=self.store), 20
+        )
+        self.assertFalse(collector.collect_once(HEARTBEATS))
+        with self.assertRaises(TimeoutError):
+            collector.collect_once(HEARTBEATS)
+        self.assertFalse(collector.collect_once(HEARTBEATS))
+        self.assertEqual(broker.pickup_json.call_count, 2)
 
     def test_uncertain_pickup_blocks_overtaking_even_after_restart(self):
         broker = Mock()

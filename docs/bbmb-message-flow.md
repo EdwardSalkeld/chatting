@@ -36,7 +36,10 @@ reserving one new item per free executor slot. A full pool can still collect
 one follow-up per active item per pass, up to eight waiting turns per item.
 This lets an ongoing conversation keep its slot. An empty pickup after
 discovery is harmless. Global quota pauses stop ordinary discovery and
-pickup. Heartbeats use a separate queue.
+pickup. The worker checks availability of the exact heartbeat queue separately, even
+during quota pauses. An idle poll skips the SQLite pickup guard. A heartbeat
+arriving after discovery waits for the next pass. When available, it uses the
+same guarded pickup as before.
 
 SQLite retains the
 execution journal, conversation assignments, attachment references and receipts
