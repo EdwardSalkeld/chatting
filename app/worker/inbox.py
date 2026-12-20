@@ -110,7 +110,11 @@ class InboxCollector:
     def collect_once(
         self, queue: str = TASK_QUEUE_NAME, *, limit: int | None = None
     ) -> bool:
-        if queue != HEARTBEATS and self.store.codex_quota_blocked():
+        if queue == HEARTBEATS:
+            # Discovery is a hint. Keep the pickup guard for uncertain replies.
+            if queue not in self.broker.list_available_queues(queue):
+                return False
+        elif self.store.codex_quota_blocked():
             return False
         expires = time.time() + self.pickup_timeout_seconds
         # Allow for a delayed request and BBMB's one-second expiry scan.
