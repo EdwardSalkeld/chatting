@@ -49,6 +49,10 @@ CREATE TABLE IF NOT EXISTS codex_quota_gate (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     blocked_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS speculative_unused_week (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    observed_start REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS codex_quota_retries (
     task_id TEXT PRIMARY KEY,
     attempts INTEGER NOT NULL
@@ -260,6 +264,33 @@ class SQLiteStateStore:
             )
             if not written.rowcount:
                 return
+            # A completely unused allowance may report a reset that moves
+            # forward on every poll. Remember when we first saw it unused so
+            # the pacing clock can advance even before the first model turn.
+            windows = snapshot.get("windows")
+            weekly = (
+                [
+                    w
+                    for w in windows
+                    if isinstance(w, dict) and w.get("duration_minutes") == 10080
+                ]
+                if isinstance(windows, list)
+                else []
+            )
+            if len(weekly) == 1:
+                used = weekly[0].get("used_percent")
+                if not isinstance(used, bool) and isinstance(used, (int, float)):
+                    if used == 0:
+                        connection.execute(
+                            "INSERT INTO speculative_unused_week VALUES (1, ?) "
+                            "ON CONFLICT(id) DO UPDATE SET observed_start=excluded.observed_start "
+                            "WHERE excluded.observed_start - observed_start >= 604800",
+                            (observed_at,),
+                        )
+                    elif 0 < used <= 100:
+                        connection.execute(
+                            "DELETE FROM speculative_unused_week WHERE id=1"
+                        )
             allowed = snapshot.get("ordinary_usage_allowed")
             if allowed is False:
                 connection.execute(

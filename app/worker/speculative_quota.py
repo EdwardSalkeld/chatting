@@ -16,9 +16,14 @@ from datetime import datetime, timezone
 from app.model_command import MODELS
 
 WEEK_MINUTES = 7 * 24 * 60
+WEEK_SECONDS = WEEK_MINUTES * 60
+FINAL_WINDOW_SECONDS = 6 * 60 * 60
+RESERVE_PERCENT = 10
 
 
-def eligible(snapshot: dict, observed_at: float, now: float) -> bool:
+def eligible(
+    snapshot: dict, observed_at: float, now: float, *, unused_start: float | None = None
+) -> bool:
     """Require a recent, unblocked reading and a future weekly reset."""
     if not all(math.isfinite(x) for x in (observed_at, now)):
         return False
@@ -41,12 +46,24 @@ def eligible(snapshot: dict, observed_at: float, now: float) -> bool:
         return False
     if isinstance(reset, bool) or not isinstance(reset, (int, float)):
         return False
-    return (
-        math.isfinite(used)
-        and math.isfinite(reset)
-        and 0 <= used < 90
-        and 0 < reset - now < 6 * 3600
-    )
+    if not (math.isfinite(used) and math.isfinite(reset) and 0 <= used < 90):
+        return False
+    seconds_left = reset - now
+    if not 0 < seconds_left <= WEEK_SECONDS:
+        return False
+    if used == 0 and unused_start is not None:
+        if (
+            not math.isfinite(unused_start)
+            or not 0 <= now - unused_start < WEEK_SECONDS
+        ):
+            return False
+        seconds_left = min(seconds_left, unused_start + WEEK_SECONDS - now)
+    # Preserve the existing final-six-hours rule: use surplus above the 10%
+    # reserve. Earlier in the week, stay above the time-proportional target.
+    if seconds_left < FINAL_WINDOW_SECONDS:
+        return True
+    target_remaining = RESERVE_PERCENT + 100 * seconds_left / WEEK_SECONDS
+    return 100 - used > target_remaining
 
 
 @dataclass(frozen=True)
@@ -78,8 +95,14 @@ def eligible_quota(db: sqlite3.Connection, now: float) -> sqlite3.Row | None:
     quota = db.execute(
         "SELECT snapshot_json, observed_at FROM codex_quota_snapshot WHERE id=1"
     ).fetchone()
+    clock = db.execute(
+        "SELECT observed_start FROM speculative_unused_week WHERE id=1"
+    ).fetchone()
     if quota and eligible(
-        json.loads(quota["snapshot_json"]), quota["observed_at"], now
+        json.loads(quota["snapshot_json"]),
+        quota["observed_at"],
+        now,
+        unused_start=clock["observed_start"] if clock else None,
     ):
         return quota
     return None

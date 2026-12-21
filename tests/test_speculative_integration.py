@@ -8,7 +8,7 @@ from app.broker import TaskQueueMessage
 from app.models import ReplyChannel, TaskEnvelope
 from app.model_command import MODELS
 from app.state import SQLiteStateStore
-from app.worker.speculative_quota import tick
+from app.worker.speculative_quota import WEEK_SECONDS, eligible_quota, tick
 
 NOW = 2_000_000_000
 CONFIG = {
@@ -47,6 +47,99 @@ def test_ineligible_quota_skips_competing_writer(tmp_path):
     with sqlite3.connect(store.db_path) as writer:
         writer.execute("BEGIN IMMEDIATE")
         assert not tick(store, CONFIG, "http://handler", now=NOW)
+
+
+def test_unused_week_pacing_survives_moving_estimates_and_restart(tmp_path):
+    path = str(tmp_path / "state.db")
+    store = SQLiteStateStore(path)
+
+    def record(at, used):
+        store.record_codex_quota(
+            {
+                "ordinary_usage_allowed": True,
+                "windows": [
+                    {
+                        "duration_minutes": 10080,
+                        "used_percent": used,
+                        "resets_at": at + WEEK_SECONDS,
+                    }
+                ],
+            },
+            at,
+        )
+
+    record(NOW, 0)
+    at = NOW + WEEK_SECONDS * 0.1
+    record(at, 0)
+    store = SQLiteStateStore(path)
+    with store._connect() as db:
+        assert eligible_quota(db, at) is None
+    record(at + 1, 0)
+    with store._connect() as db:
+        assert eligible_quota(db, at + 1) is not None
+    # Once usage is recorded, pace against the provider's actual window again.
+    record(at + 2, 1)
+    with store._connect() as db:
+        assert eligible_quota(db, at + 2) is None
+    # Older observations cannot reset the clock or replace the latest sample.
+    record(NOW, 0)
+    with store._connect() as db:
+        assert (
+            db.execute("SELECT count(*) FROM speculative_unused_week").fetchone()[0]
+            == 0
+        )
+    # A later fresh zero balance starts a new clock, rather than inheriting the
+    # old one when an unannounced refresh restores the allowance.
+    record(at + 3, 0)
+    with store._connect() as db:
+        assert (
+            db.execute(
+                "SELECT observed_start FROM speculative_unused_week WHERE id=1"
+            ).fetchone()[0]
+            == at + 3
+        )
+        assert eligible_quota(db, at + 3) is None
+
+
+def test_paced_job_is_submitted_and_rechecked_before_claim(tmp_path):
+    import time
+
+    now = time.time()
+    store = SQLiteStateStore(str(tmp_path / "state.db"))
+    store.set_speculative_enabled(True)
+
+    def record(at, used, reset):
+        store.record_codex_quota(
+            {
+                "ordinary_usage_allowed": True,
+                "windows": [
+                    {
+                        "duration_minutes": 10080,
+                        "used_percent": used,
+                        "resets_at": reset,
+                    }
+                ],
+            },
+            at,
+        )
+
+    # A zero-usage estimate moves forward, yet the observed idle week advances.
+    record(now - WEEK_SECONDS * 0.1 - 60, 0, now + WEEK_SECONDS * 0.9 - 60)
+    record(now - 2, 0, now + WEEK_SECONDS - 2)
+    response = BytesIO(
+        json.dumps({"reminder": {"reminder_id": "rem_1", "revision": 1}}).encode()
+    )
+    with patch(
+        "app.worker.speculative_quota.urllib.request.urlopen", return_value=response
+    ):
+        assert tick(store, CONFIG, "http://handler", now=now)
+    speculative = "task:reminder:rem_1:1"
+    store.stage_inbox_task(message(speculative, {"speculative_run": "rem_1"}))
+    # User activity moves the balance below the halfway-through-week target.
+    record(now - 1, 50, now + WEEK_SECONDS / 2)
+    assert store.claim_next_inbox_task() is None
+    record(time.time(), 39, now + WEEK_SECONDS / 2)
+    assert store.claim_next_inbox_task().task_message.task_id == speculative
 
 
 def test_handler_submission_is_idempotent_and_waits_for_completion(tmp_path):
