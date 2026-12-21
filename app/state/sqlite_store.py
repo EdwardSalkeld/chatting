@@ -1810,7 +1810,8 @@ class SQLiteStateStore:
             raise ValueError("phase is required")
         if not summary:
             raise ValueError("summary is required")
-        payload = _json_safe_dict(detail)
+        detail_json = json.dumps(detail, sort_keys=True)
+        usage = token_usage.prepare(phase, detail)
         with self._transaction() as connection:
             cursor = connection.execute(
                 """
@@ -1842,23 +1843,19 @@ class SQLiteStateStore:
                     workflow,
                     phase,
                     summary,
-                    json.dumps(payload, sort_keys=True),
+                    detail_json,
                     1 if is_internal else 0,
                     task_id,
                     run_id,
                 ),
             )
-            if phase in {
-                "executor_started",
-                "executor_stdout",
-                "task_finished",
-                "personal_model_usage",
-            }:
+            if usage is not None:
                 event = connection.execute(
-                    "SELECT * FROM worker_activity_events WHERE activity_id = ?",
+                    """SELECT activity_id, occurred_at, task_id, work_item_id, run_id, phase
+                       FROM worker_activity_events WHERE activity_id = ?""",
                     (cursor.lastrowid,),
                 ).fetchone()
-                token_usage.project(connection, event)
+                token_usage.project(connection, event, usage)
 
     def count_conversation_bundle_main_reply_egress_events(
         self, *, parent_task_id: str

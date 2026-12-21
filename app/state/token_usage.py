@@ -61,10 +61,32 @@ def _count(value: object) -> int | None:
     return value if type(value) is int and value >= 0 else None
 
 
-def project(connection: sqlite3.Connection, event: sqlite3.Row) -> None:
+def prepare(phase: str, detail: dict) -> dict | None:
+    """Keep only ledger inputs, before the live activity write takes the lock."""
+    if phase in ("executor_started", "task_finished", "personal_model_usage"):
+        return detail
+    content = detail.get("content")
+    if phase != "executor_stdout" or not isinstance(content, str):
+        return None
+    messages = []
+    for line in content.splitlines():
+        try:
+            message = _object(json.loads(line))
+        except ValueError, TypeError:
+            continue
+        if message.get("method") in (
+            "chatting/modelSelected",
+            "model/rerouted",
+            "item/started",
+            "thread/tokenUsage/updated",
+        ):
+            messages.append(message)
+    return {"messages": messages} if messages else None
+
+
+def project(connection: sqlite3.Connection, event: sqlite3.Row, detail: dict) -> None:
     """Called in the activity insert transaction, and by the bounded backfill."""
     task_id = event["task_id"]
-    detail = _object(json.loads(event["detail_json"]))
     phase = event["phase"]
     if phase == "personal_model_usage":
         call_id = detail["call_id"]
@@ -118,16 +140,7 @@ def project(connection: sqlite3.Connection, event: sqlite3.Row) -> None:
             (event["run_id"], task_id),
         )
         return
-    if phase != "executor_stdout":
-        return
-    content = detail.get("content")
-    if not isinstance(content, str):
-        return
-    for line in content.splitlines():
-        try:
-            message = _object(json.loads(line))
-        except ValueError, TypeError:
-            continue
+    for message in detail["messages"]:
         method = message.get("method")
         params = _object(message.get("params"))
         model = None
