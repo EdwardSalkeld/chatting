@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from collections.abc import Iterator
@@ -116,6 +117,46 @@ def strip_audit_transcripts(
     return changed
 
 
+def _prune_batches(
+    connection: sqlite3.Connection,
+    table: str,
+    predicate: str,
+    cutoff: str,
+    batch_size: int,
+) -> int:
+    """Scan once without the writer lock, then recheck only selected rows."""
+    deleted = 0
+    after = None
+    with _phase(table) as timing:
+        while True:
+            # Table and predicate come from the fixed retention rules below.
+            # Finish the read before BEGIN IMMEDIATE so the recheck sees fresh state.
+            # Stay in rowid order. The outbox state index would otherwise
+            # sort the remaining acknowledged rows again for each batch.
+            seek = "" if after is None else "rowid > :after AND "
+            rows = connection.execute(
+                f"SELECT rowid FROM {table} NOT INDEXED WHERE {seek}({predicate}) "
+                "ORDER BY rowid LIMIT :limit",
+                {"after": after, "cutoff": cutoff, "limit": batch_size},
+            ).fetchall()
+            if not rows:
+                break
+            # One bound parameter even for large CLI batches.
+            ids = json.dumps([row[0] for row in rows])
+            with timing.batch(connection):
+                deleted += connection.execute(
+                    f"DELETE FROM {table} NOT INDEXED "
+                    f"WHERE rowid IN (SELECT value FROM json_each(:ids)) AND ({predicate})",
+                    {"ids": ids, "cutoff": cutoff},
+                ).rowcount
+            # A candidate can become protected before deletion. Advance by
+            # selected rows even when the entire batch was spared.
+            if len(rows) < batch_size:
+                break
+            after = rows[-1][0]
+    return deleted
+
+
 def prune_worker_diagnostics(
     connection: sqlite3.Connection,
     *,
@@ -136,13 +177,13 @@ def prune_worker_diagnostics(
         (now or datetime.now(timezone.utc)) - timedelta(days=retention_days)
     )
     predicates = {
-        "run_records": """julianday(created_at) < julianday(?) AND NOT EXISTS (
+        "run_records": """julianday(created_at) < julianday(:cutoff) AND NOT EXISTS (
             SELECT 1 FROM audit_events AS audit
             JOIN worker_inbox AS inbox
               ON inbox.task_id = json_extract(audit.detail_json, '$.task_id')
             WHERE audit.run_id = run_records.run_id AND inbox.state != 'completed'
         )""",
-        "dead_letters": """julianday(created_at) < julianday(?) AND NOT EXISTS (
+        "dead_letters": """julianday(created_at) < julianday(:cutoff) AND NOT EXISTS (
             SELECT 1 FROM run_records AS run WHERE run.run_id = dead_letters.run_id
         ) AND NOT EXISTS (
             SELECT 1 FROM audit_events AS audit
@@ -150,32 +191,20 @@ def prune_worker_diagnostics(
               ON inbox.task_id = json_extract(audit.detail_json, '$.task_id')
             WHERE audit.run_id = dead_letters.run_id AND inbox.state != 'completed'
         )""",
-        "audit_events": """julianday(created_at) < julianday(?) AND NOT EXISTS (
+        "audit_events": """julianday(created_at) < julianday(:cutoff) AND NOT EXISTS (
             SELECT 1 FROM worker_inbox AS inbox
             WHERE inbox.task_id = json_extract(audit_events.detail_json, '$.task_id')
               AND inbox.state != 'completed'
         )""",
-        "worker_activity_events": """julianday(occurred_at) < julianday(?)
+        "worker_activity_events": """julianday(occurred_at) < julianday(:cutoff)
             AND NOT EXISTS (SELECT 1 FROM worker_inbox AS inbox
                 WHERE inbox.task_id = worker_activity_events.task_id
                   AND inbox.state != 'completed')""",
     }
-    counts = {}
-    for table, predicate in predicates.items():
-        with _phase(table) as timing:
-            deleted = 0
-            while True:
-                with timing.batch(connection):
-                    count = connection.execute(
-                        f"DELETE FROM {table} WHERE rowid IN "
-                        f"(SELECT rowid FROM {table} WHERE {predicate} LIMIT ?)",
-                        (cutoff, batch_size),
-                    ).rowcount
-                deleted += count
-                if count < batch_size:
-                    break
-        counts[table] = deleted
-    return counts
+    return {
+        table: _prune_batches(connection, table, predicate, cutoff, batch_size)
+        for table, predicate in predicates.items()
+    }
 
 
 def maintain_worker(
@@ -185,20 +214,13 @@ def maintain_worker(
         raise ValueError("retention days must be positive")
     counts = prune_worker_diagnostics(connection, retention_days=retention_days)
     cutoff = format_utc(datetime.now(timezone.utc) - timedelta(days=retention_days))
-    counts["egress_outbox"] = 0
-    with _phase("egress_outbox") as timing:
-        while True:
-            with timing.batch(connection):
-                deleted = connection.execute(
-                    """DELETE FROM egress_outbox WHERE rowid IN (
-                        SELECT rowid FROM egress_outbox
-                        WHERE publish_state = 'acked' AND julianday(updated_at) < julianday(?)
-                          AND NOT EXISTS (SELECT 1 FROM worker_inbox AS inbox
-                            WHERE inbox.task_id = egress_outbox.task_id AND inbox.state != 'completed')
-                        LIMIT 100)""",
-                    (cutoff,),
-                ).rowcount
-            counts["egress_outbox"] += deleted
-            if deleted < 100:
-                break
+    counts["egress_outbox"] = _prune_batches(
+        connection,
+        "egress_outbox",
+        """publish_state = 'acked' AND julianday(updated_at) < julianday(:cutoff)
+           AND NOT EXISTS (SELECT 1 FROM worker_inbox AS inbox
+               WHERE inbox.task_id = egress_outbox.task_id AND inbox.state != 'completed')""",
+        cutoff,
+        100,
+    )
     return counts

@@ -254,7 +254,7 @@ def test_scheduled_maintenance_reports_each_phase(database, caplog):
     for phase in counts:
         message = next(m for m in messages if f"phase={phase} " in m)
         assert "status=ok" in message
-        assert "batches=1" in message
+        assert "batches=0" in message
 
 
 def test_phase_separates_wait_and_hold_across_batches(database, caplog, monkeypatch):
@@ -274,6 +274,7 @@ def test_phase_separates_wait_and_hold_across_batches(database, caplog, monkeypa
 
 
 def test_phase_reports_busy_without_claiming_a_lock(database, caplog):
+    add_run(database, "expired", "2000-01-01T00:00:00Z", "completed")
     path = database.execute("PRAGMA database_list").fetchone()[2]
     database.execute("PRAGMA busy_timeout=0")
     with sqlite3.connect(path) as writer:
@@ -284,3 +285,60 @@ def test_phase_reports_busy_without_claiming_a_lock(database, caplog):
     assert "batches=0" in caplog.text
     assert "hold_ms=0.000" in caplog.text
     assert not database.in_transaction
+
+
+def test_retained_history_needs_no_writer(database):
+    add_run(database, "recent", "2099-01-01T00:00:00Z", "completed")
+    add_run(database, "protected", "2000-01-01T00:00:00Z", "active")
+    path = database.execute("PRAGMA database_list").fetchone()[2]
+    database.execute("PRAGMA busy_timeout=0")
+    with sqlite3.connect(path) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert not any(maintain_worker(database, retention_days=14).values())
+
+
+def test_recheck_protects_changed_rows_and_continues_to_next_batch(database):
+    old = "2000-01-01T00:00:00Z"
+    add_run(database, "reopened", old, "completed")
+    add_run(database, "expired", old, "completed")
+    path = database.execute("PRAGMA database_list").fetchone()[2]
+    with sqlite3.connect(path) as writer:
+
+        def reopen(sql):
+            if sql == "BEGIN IMMEDIATE":
+                database.set_trace_callback(None)
+                with writer:
+                    writer.execute(
+                        "UPDATE worker_inbox SET state='active' WHERE task_id='reopened'"
+                    )
+
+        database.set_trace_callback(reopen)
+        counts = prune_worker_diagnostics(database, retention_days=14, batch_size=1)
+    assert counts["run_records"] == 1
+    assert database.execute("SELECT run_id FROM run_records").fetchall() == [
+        ("reopened",)
+    ]
+    assert counts["audit_events"] == counts["worker_activity_events"] == 1
+
+
+def test_outbox_rechecks_delivery_status_before_delete(database):
+    database.execute(
+        """INSERT INTO egress_outbox
+        (event_id,task_id,sequence,event_kind,payload_json,publish_state,created_at,updated_at)
+        VALUES ('retry','done',1,'incremental','{}','acked','2000-01-01','2000-01-01')"""
+    )
+    database.commit()
+    path = database.execute("PRAGMA database_list").fetchone()[2]
+    with sqlite3.connect(path) as writer:
+
+        def requeue(sql):
+            if sql == "BEGIN IMMEDIATE":
+                database.set_trace_callback(None)
+                with writer:
+                    writer.execute("UPDATE egress_outbox SET publish_state='pending'")
+
+        database.set_trace_callback(requeue)
+        assert maintain_worker(database, retention_days=14)["egress_outbox"] == 0
+    assert database.execute("SELECT publish_state FROM egress_outbox").fetchone() == (
+        "pending",
+    )
