@@ -57,6 +57,14 @@ failures use the ordinary supervisor failure reporting; the next scheduled task
 can safely repeat maintenance. Broker delivery, task IDs and deduplication use
 the normal internal task path.
 
+## Diagnosing handler cleanup
+
+Each completed handler phase logs `handler_maintenance_phase` with its table,
+row count and elapsed duration across all batches. For `idempotency_keys`,
+each batch reads the open tasks’ source and deduplication key once into a
+temporary lookup. The next batch refreshes that lookup so newly opened tasks
+remain protected. The duration includes database waits and processing time.
+
 ## Diagnosing worker contention
 
 Scheduled worker cleanup runs in a supervisor. Look for
