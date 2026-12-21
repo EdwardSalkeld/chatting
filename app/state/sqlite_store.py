@@ -225,6 +225,10 @@ class TelegramHistoryTurn:
     event_id: str | None
 
 
+class PickupBusy(Exception):
+    """No pickup guard acquired. Retry discovery on the next collector pass."""
+
+
 class SQLiteStateStore:
     """Persist worker inbox, run records and activity in SQLite."""
 
@@ -463,11 +467,19 @@ class SQLiteStateStore:
                     waiting.add(item)
         return running, waiting - blocked, blocked
 
-    def begin_pickup(self, queue: str, limit: int, deadline: float) -> bool:
+    def begin_pickup(self, queue: str, limit: int, guard_seconds: float) -> bool:
         # A lost pickup reply may hide the head of the FIFO. Do not pass it
         # until its lease has expired, even across a manager restart.
         with self._transaction() as db:
-            db.execute("BEGIN IMMEDIATE")
+            # This connection only reserves the queue. Let SQLite retry for
+            # one poll interval, then yield the whole pass if still busy.
+            db.execute("PRAGMA busy_timeout = 1000")
+            try:
+                db.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", 0) & 0xFF != sqlite3.SQLITE_BUSY:
+                    raise
+                raise PickupBusy(queue) from exc
             if db.execute(
                 "SELECT 1 FROM pickup_guard WHERE queue=? AND until_time>?",
                 (queue, time.time()),
@@ -483,7 +495,8 @@ class SQLiteStateStore:
             ):
                 return False
             db.execute(
-                "INSERT OR REPLACE INTO pickup_guard VALUES (?,?)", (queue, deadline)
+                "INSERT OR REPLACE INTO pickup_guard VALUES (?,?)",
+                (queue, time.time() + guard_seconds),
             )
             return True
 

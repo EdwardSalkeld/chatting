@@ -18,6 +18,7 @@ from app.broker import (
 from app.broker.constants import WORK_QUEUE_PREFIX
 from app.broker.local_bbmb_client import DEFAULT_IO_TIMEOUT_SECONDS, NotFoundError
 from app.state import SQLiteStateStore
+from app.state.sqlite_store import PickupBusy
 from app.worker.activity import WorkerActivityMonitor
 from app.worker.notification_triage import NotificationTriage
 from app.worker.runtime import build_completion_egress_messages
@@ -116,14 +117,14 @@ class InboxCollector:
                 return False
         elif self.store.codex_quota_blocked():
             return False
-        expires = time.time() + self.pickup_timeout_seconds
         # Allow for a delayed request and BBMB's one-second expiry scan.
         if not self.store.begin_pickup(
             queue,
             self.capacity if limit is None else limit,
-            expires + DEFAULT_IO_TIMEOUT_SECONDS + 2,
+            self.pickup_timeout_seconds + DEFAULT_IO_TIMEOUT_SECONDS + 2,
         ):
             return False
+        expires = time.time() + self.pickup_timeout_seconds
         try:
             picked = self.broker.pickup_json(
                 queue,
@@ -221,10 +222,11 @@ class InboxCollector:
                 self.acknowledge_completed()
                 self.collect_once(HEARTBEATS)
                 self.collect_available()
-                self._stop.wait(1.0)
+            except PickupBusy as exc:
+                LOGGER.warning("worker_inbox_pickup_busy queue=%s", exc)
             except Exception:  # noqa: BLE001
                 LOGGER.exception("worker_inbox_collection_failed")
-                self._stop.wait(1.0)
+            self._stop.wait(1.0)
 
 
 __all__ = ["InboxCollector"]

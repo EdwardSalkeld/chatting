@@ -1,5 +1,6 @@
 """Receipt ownership across a real broker crash and worker recovery."""
 
+import sqlite3
 import subprocess
 import tempfile
 import time
@@ -19,6 +20,57 @@ from tests.test_worker_inbox import _telegram_task
 
 
 class DurableTasks(unittest.TestCase):
+    def test_busy_pickup_retries_next_pass_without_leasing_twice(self):
+        binary = require_bbmb_server(self)
+        port = reserve_port()
+        broker = BBMBQueueAdapter(address=f"127.0.0.1:{port}")
+        with tempfile.TemporaryDirectory() as root:
+            proc = subprocess.Popen(
+                [binary, f"--port={port}", f"--metrics-port={reserve_port()}"], cwd=root
+            )
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.kill)
+            wait_for_port("127.0.0.1", port)
+            store = SQLiteStateStore(str(Path(root) / "worker.db"))
+            collector = InboxCollector(
+                broker, store, WorkerActivityMonitor(store=store), 20
+            )
+            task = _telegram_task(1)
+            queue = WORK_QUEUE_PREFIX + task.work_item_id
+            broker.publish_json(queue, task.to_dict())
+            with (
+                sqlite3.connect(store.db_path) as writer,
+                patch.object(broker, "pickup_json", wraps=broker.pickup_json) as pickup,
+            ):
+                writer.execute("BEGIN IMMEDIATE")
+
+                def next_pass(delay):
+                    self.assertEqual(delay, 1.0)
+                    if writer.in_transaction:
+                        pickup.assert_not_called()
+                        self.assertIn(queue, broker.list_available_queues(queue))
+                        writer.commit()
+                    else:
+                        collector._stop.set()
+
+                with (
+                    patch.object(collector._stop, "wait", side_effect=next_pass),
+                    self.assertLogs("app.worker.inbox", level="WARNING") as logs,
+                ):
+                    collector._run()
+                self.assertIn("worker_inbox_pickup_busy", logs.output[0])
+                pickup.assert_called_once()
+            self.assertEqual(
+                store.claim_next_inbox_task().task_message.task_id, task.task_id
+            )
+            store.finish_inbox_task(parent_task_id=task.task_id)
+            with patch.object(broker, "ack", wraps=broker.ack) as ack:
+                collector.acknowledge_completed()
+                ack.assert_called_once()
+            self.assertIsNone(store.claim_next_inbox_task())
+            self.assertEqual(store.completed_deliveries(), [])
+            self.assertIsNone(broker.pickup_json(queue, timeout_seconds=2))
+
     def test_quota_restart_and_redelivery(self):
         binary = require_bbmb_server(self)
         port, metrics = reserve_port(), reserve_port()
