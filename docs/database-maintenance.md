@@ -45,6 +45,12 @@ diagnostic tables are handled when present; a fresh Go handler database works to
 Conversation history, workspaces/routes, inbox state and token accounting are
 preserved.
 
+Each worker phase searches for expired rows in rowid order without holding
+the writer lock. It takes the lock only for a nonempty candidate batch and
+rechecks age, task state and any delivery conditions before deleting. A row
+that becomes eligible after the scan passes it can wait until the next run.
+A phase with nothing to delete takes no writer lock.
+
 Cleanup counts and failures are logged by each process. A failed handler cleanup
 is retried on the next ingress poll without stopping normal polling. Worker task
 failures use the ordinary supervisor failure reporting; the next scheduled task
@@ -60,7 +66,7 @@ Each phase emits one summary after releasing its last transaction. The phase
 names match the existing `worker_database_maintenance` cleanup counts.
 
 - `elapsed_ms` covers the whole phase. `batches` counts successful acquisitions,
-  including empty batches and batches that subsequently roll back.
+  including batches cleared by the recheck or subsequently rolled back.
 - `wait_ms` and `max_wait_ms` measure total and longest time spent in
   `BEGIN IMMEDIATE`, including unsuccessful attempts.
 - `hold_ms` and `max_hold_ms` measure total and longest time from acquisition
