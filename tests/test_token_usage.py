@@ -192,6 +192,31 @@ class TokenUsageTests(unittest.TestCase):
         self.assertEqual([r["attempt"] for r in self.rows()], [1, 2])
         self.assertEqual([r["model"] for r in self.rows()], ["first", "second"])
 
+    def test_output_only_backfill_never_reserves_the_writer(self):
+        self.stdout("item/commandExecution/outputDelta", {"delta": "hello"})
+        statements = []
+        with sqlite3.connect(self.path) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.set_trace_callback(statements.append)
+            self.assertEqual(backfill(connection, since="2000"), 0)
+        self.assertNotIn("BEGIN IMMEDIATE", statements)
+
+    def test_backfill_skips_activity_expired_before_write(self):
+        self.usage()
+        with sqlite3.connect(self.path) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("DELETE FROM model_token_usage")
+            connection.commit()
+
+            def expire(statement):
+                if statement == "BEGIN IMMEDIATE":
+                    with sqlite3.connect(self.path) as maintenance:
+                        maintenance.execute("DELETE FROM worker_activity_events")
+
+            connection.set_trace_callback(expire)
+            self.assertEqual(backfill(connection, since="2000"), 0)
+        self.assertEqual(self.rows(), [])
+
     def test_backfill_and_live_writer_can_share_wal_database(self):
         self.usage()
         done = threading.Event()
@@ -207,16 +232,14 @@ class TokenUsageTests(unittest.TestCase):
 
         writer = threading.Thread(target=write_live_activity)
         started = False
+        committed_during_scan = False
 
         def overlap_write(statement):
-            nonlocal started
+            nonlocal started, committed_during_scan
             if not started and "SELECT * FROM worker_activity_events" in statement:
                 started = True
                 writer.start()
-                # With a deferred transaction the other writer commits here,
-                # invalidating the backfill's snapshot before its first insert.
-                # With a reserved writer it waits until this batch commits.
-                done.wait(0.2)
+                committed_during_scan = done.wait(2)
 
         with sqlite3.connect(self.path) as connection:
             connection.row_factory = sqlite3.Row
@@ -225,5 +248,6 @@ class TokenUsageTests(unittest.TestCase):
             connection.set_trace_callback(overlap_write)
             self.assertEqual(backfill(connection, since="2000"), 1)
         writer.join(timeout=5)
+        self.assertTrue(committed_during_scan)
         self.assertTrue(done.is_set())
         self.assertEqual(errors, [])
