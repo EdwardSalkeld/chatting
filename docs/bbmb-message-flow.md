@@ -41,9 +41,15 @@ during quota pauses. An idle poll skips the SQLite pickup guard. A heartbeat
 arriving after discovery waits for the next pass. When available, it uses the
 same guarded pickup as before.
 
-SQLite retains the
-execution journal, conversation assignments, attachment references and receipts
-across manager restarts. A new task can start, enter triage or attach to a turn
+Before pickup, SQLite retries a busy writer for up to one second, matching
+the collector poll interval. If the guard still cannot be reserved, the
+collector logs `worker_inbox_pickup_busy`, stops that pass and checks the queues
+again after the usual one-second pause. This bounds waiting across all queues
+when the writer stays busy. Guard and delivery deadlines start after lock
+acquisition. The retry never repeats a broker request.
+
+SQLite retains the execution journal, conversation assignments, attachment
+references and receipts across manager restarts. A new task can start, enter triage or attach to a turn
 only with a live delivery. The journal alone cannot start expired broker work.
 Older rows already acknowledged by a previous worker drain in their original
 order. A pickup with an unknown outcome temporarily stops intake on that queue

@@ -1,13 +1,16 @@
-import tempfile
 import sqlite3
+import tempfile
+import time
 import unittest
 from unittest.mock import Mock, patch
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event
 
 from app.broker import InvalidPickedPayload, PickedMessage, TaskQueueMessage
+from app.broker.local_bbmb_client import DEFAULT_IO_TIMEOUT_SECONDS
 from app.models import AttachmentRef, ReplyChannel, TaskEnvelope
 from app.state import SQLiteStateStore
 from app.worker.activity import WorkerActivityMonitor
@@ -100,6 +103,51 @@ class WorkerInboxTests(unittest.TestCase):
             collector.collect_once(HEARTBEATS)
         self.assertFalse(collector.collect_once(HEARTBEATS))
         self.assertEqual(broker.pickup_json.call_count, 2)
+
+    def test_short_writer_wait_preserves_guard_and_delivery_deadlines(self):
+        task = _telegram_task(1)
+        broker = Mock()
+        collector = InboxCollector(
+            broker, self.store, WorkerActivityMonitor(store=self.store), 20
+        )
+        attempting = Event()
+        connect = self.store._connect
+
+        def traced():
+            db = connect()
+            db.set_trace_callback(
+                lambda sql: attempting.set() if sql == "BEGIN IMMEDIATE" else None
+            )
+            return db
+
+        def pickup(*args, **kwargs):
+            with sqlite3.connect(self.db_path) as db:
+                until = db.execute("SELECT until_time FROM pickup_guard").fetchone()[0]
+            self.assertGreaterEqual(
+                until, released + 20 + DEFAULT_IO_TIMEOUT_SECONDS + 2
+            )
+            return PickedMessage(guid="one", receipt="r", payload=task.to_dict())
+
+        broker.pickup_json.side_effect = pickup
+        with (
+            ThreadPoolExecutor(max_workers=1) as pool,
+            sqlite3.connect(self.db_path) as writer,
+            patch.object(self.store, "_connect", traced),
+        ):
+            writer.execute("BEGIN IMMEDIATE")
+            result = pool.submit(collector.collect_once)
+            self.assertTrue(attempting.wait(2))
+            with self.assertRaises(TimeoutError):
+                result.result(timeout=0.05)
+            broker.pickup_json.assert_not_called()
+            released = time.time()
+            writer.commit()
+            self.assertTrue(result.result(timeout=2))
+            (expires,) = writer.execute(
+                "SELECT expires FROM task_deliveries"
+            ).fetchone()
+            self.assertGreaterEqual(expires, released + 20)
+        broker.pickup_json.assert_called_once()
 
     def test_uncertain_pickup_blocks_overtaking_even_after_restart(self):
         broker = Mock()
