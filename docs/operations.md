@@ -108,9 +108,17 @@ worker config. Configure an explicit list of local repository paths and jobs:
 ```
 
 The worker starts one at a time only while idle, if a successful quota reading
-less than three minutes old shows ordinary usage allowed, the seven-day reset is
-less than six hours away, and over 10% remains. It checks again when claiming
-the task and waits for a new reading after completion. Normal pending work is
+less than three minutes old shows ordinary usage allowed and the seven-day reset
+is in the future. It starts work when the weekly quota remaining is greater
+than the percentage of the week remaining plus 10 percentage points. For
+example, halfway through the week the target is 60% remaining. In the final
+six hours it instead starts when more than 10% remains, as before. At a full
+quota, this allows the first run after 10% of the week has elapsed. It checks
+again when claiming the task and waits for a new reading after completion.
+When a completely unused allowance reports a moving reset estimate, pacing
+uses the earlier of that estimate and seven days after the first observed
+unused reading; once usage is reported, it returns to the provider's reset
+time. This observed clock survives worker restarts. Normal pending work is
 claimed first; already running work is not preempted. A task can finish below
 the reserve because the limit is checked between tasks. Missing or stale quota
 information pauses new starts. Recent job/repository pairs rotate before
