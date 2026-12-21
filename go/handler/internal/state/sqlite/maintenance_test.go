@@ -94,3 +94,33 @@ func TestMaintenanceExpiresHoldsAndPrunesOldOutcomes(t *testing.T) {
 		t.Fatalf("%d %v", count, err)
 	}
 }
+
+func TestMaintenanceRefreshesProtectedKeysAcrossBatches(t *testing.T) {
+	store := openTestStore(t)
+	// Open a task during the first batch. Its key must survive the next
+	// batch, while the same key for a different source must still expire.
+	for _, statement := range []string{
+		`WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i < 100)
+		 INSERT INTO idempotency_keys SELECT 'im','old-'||i,'2020-01-01' FROM ids`,
+		`INSERT INTO idempotency_keys VALUES ('im','recent','2099-01-01')`,
+		`CREATE TRIGGER open_task AFTER DELETE ON idempotency_keys
+		 WHEN OLD.dedupe_key = 'old-1' BEGIN
+		   INSERT INTO idempotency_keys VALUES
+		     ('im','shared','2020-01-01'), ('email','shared','2020-01-01');
+		   INSERT INTO task_ledger (task_id,envelope_id,trace_id,task_payload_json,created_at)
+		   VALUES ('active','e','t','{"envelope":{"source":"im","dedupe_key":"shared"}}','2020-01-01');
+		 END`,
+	} {
+		if _, err := store.db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counts, err := store.PruneDiagnostics(context.Background(), time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC))
+	if err != nil || counts["idempotency_keys"] != 101 {
+		t.Fatalf("counts=%v err=%v", counts, err)
+	}
+	var source string
+	if err := store.db.QueryRow("SELECT source FROM idempotency_keys WHERE dedupe_key='shared'").Scan(&source); err != nil || source != "im" {
+		t.Fatalf("protected source=%q err=%v", source, err)
+	}
+}
