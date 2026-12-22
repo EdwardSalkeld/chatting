@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 
+from app.state import transcripts
 from app.timefmt import format_utc
 
 LOGGER = logging.getLogger(__name__)
@@ -201,10 +202,23 @@ def prune_worker_diagnostics(
                 WHERE inbox.task_id = worker_activity_events.task_id
                   AND inbox.state != 'completed')""",
     }
-    return {
+    has_files = connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='transcript_files'"
+    ).fetchone()
+    if has_files:
+        predicates["worker_activity_events"] += """
+            AND NOT EXISTS (SELECT 1 FROM transcript_files f
+                LEFT JOIN worker_inbox i ON i.task_id=f.task_id
+                WHERE f.run_id=worker_activity_events.run_id
+                  AND (COALESCE(f.finished_at,i.updated_at) IS NULL
+                       OR julianday(COALESCE(f.finished_at,i.updated_at)) >= julianday(:cutoff)))"""
+    counts = {
         table: _prune_batches(connection, table, predicate, cutoff, batch_size)
         for table, predicate in predicates.items()
     }
+    if has_files and (removed := transcripts.expire(connection, cutoff)):
+        counts["transcript_files"] = removed
+    return counts
 
 
 def maintain_worker(

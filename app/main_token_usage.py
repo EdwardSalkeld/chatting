@@ -7,7 +7,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from app.state import token_usage
+from app.state import token_usage, transcripts
 from app.timefmt import format_utc
 
 
@@ -23,6 +23,7 @@ def backfill(connection: sqlite3.Connection, *, since: str) -> int:
     high_water = connection.execute(
         "SELECT COALESCE(max(activity_id), 0) FROM worker_activity_events"
     ).fetchone()[0]
+    db = transcripts.database_path(connection)
     after_id = 0
     inserted = 0
     while True:
@@ -41,7 +42,7 @@ def backfill(connection: sqlite3.Connection, *, since: str) -> int:
         after_id = rows[-1]["activity_id"]
         prepared = []
         for event in rows:
-            detail = json.loads(event["detail_json"])
+            detail = transcripts.read(db, event)
             usage = token_usage.prepare(
                 event["phase"], detail if isinstance(detail, dict) else {}
             )
