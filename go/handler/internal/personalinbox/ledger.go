@@ -304,7 +304,7 @@ func (store *Store) saveLedgerReceipt(ctx context.Context, effect Effect, target
 	if effect.Status == "done" && fields.Merchant != "" && fields.Date != "" {
 		day, dayErr := time.Parse("2006-01-02", fields.Date)
 		if dayErr == nil {
-			previous, err := store.effects(ctx, "json_extract(data,'$.kind')='ledger' AND json_extract(data,'$.status')='done'")
+			previous, err := store.allEffects(ctx, "json_extract(data,'$.kind')='ledger' AND json_extract(data,'$.status')='done'")
 			if err != nil {
 				return err
 			}

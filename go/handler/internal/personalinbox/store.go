@@ -251,8 +251,18 @@ func (store *Store) recent(ctx context.Context, limit int) ([]Message, error) {
 	return result, rows.Err()
 }
 
+// effects returns one page of at most 100 effects. Callers that must consider
+// every match use allEffects instead.
 func (store *Store) effects(ctx context.Context, predicate string, args ...any) ([]Effect, error) {
-	rows, err := store.db.QueryContext(ctx, "SELECT data FROM inbox_effects WHERE "+predicate+" ORDER BY id LIMIT 100", args...)
+	return store.queryEffects(ctx, predicate+" ORDER BY id LIMIT 100", args...)
+}
+
+func (store *Store) allEffects(ctx context.Context, predicate string, args ...any) ([]Effect, error) {
+	return store.queryEffects(ctx, predicate+" ORDER BY id", args...)
+}
+
+func (store *Store) queryEffects(ctx context.Context, clause string, args ...any) ([]Effect, error) {
+	rows, err := store.db.QueryContext(ctx, "SELECT data FROM inbox_effects WHERE "+clause, args...)
 	if err != nil {
 		return nil, err
 	}

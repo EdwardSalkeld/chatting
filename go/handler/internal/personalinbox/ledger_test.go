@@ -319,6 +319,28 @@ func TestSimilarOrdersProduceReviewSuggestion(t *testing.T) {
 	}
 }
 
+func TestDuplicateSuggestionConsidersEveryDeliveredEntry(t *testing.T) {
+	service, _, _, _ := fixture(t)
+	ctx := context.Background()
+	save := func(id, receipt, merchant string) {
+		t.Helper()
+		effect := Effect{ID: id + ":ledger", MessageID: id, Kind: "ledger", Status: "done", Receipt: receipt, Body: fmt.Sprintf(`{"fields":{"merchant":%q,"date":"2026-12-10","amount":"30.20","currency":"GBP","source_url":"https://mail.example/%s"}}`, merchant, id)}
+		if err := service.Store.saveLedgerReceipt(ctx, effect, "ledger-log"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The match sorts after more than one page of unrelated deliveries.
+	for i := range 100 {
+		save(fmt.Sprintf("a%03d", i), fmt.Sprint(i+1), fmt.Sprintf("Shop %d", i))
+	}
+	save("z-match", "101", "Leeds Veg Box")
+	save("new", "102", "Leeds Veg Box")
+	effects, err := service.Store.effects(ctx, "id=?", "new:ledger-telegram")
+	if err != nil || len(effects) != 1 || !strings.Contains(effects[0].Body, "https://mail.example/z-match") {
+		t.Fatalf("missed a duplicate beyond the first page: %+v %v", effects, err)
+	}
+}
+
 func TestOrderMatchIsFrozenBeforeRetry(t *testing.T) {
 	service, _, _, _ := fixture(t)
 	ctx := context.Background()
