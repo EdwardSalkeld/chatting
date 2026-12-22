@@ -130,6 +130,8 @@ class TokenUsageTests(unittest.TestCase):
         self.stdout("model/rerouted", {"toModel": "actual"})
         self.usage(200)  # same last usage, different response
         self.append("task_finished", {}, run_id="run1")
+        with sqlite3.connect(self.path) as db:
+            assert db.execute("SELECT * FROM model_usage_context").fetchall() == []
         rows = self.rows()
         self.assertEqual(len(rows), 2)
         self.assertEqual([r["model"] for r in rows], ["selected", "actual"])

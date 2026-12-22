@@ -197,7 +197,16 @@ def test_retry_after_lost_http_response_reuses_same_request(tmp_path):
 
         with pytest.raises(OSError):
             tick(store, CONFIG, "http://handler", now=NOW)
+        with sqlite3.connect(store.db_path) as db:
+            assert (
+                db.execute("SELECT request_json FROM speculative_runs").fetchone()[0]
+                == post.call_args.args[0].data.decode()
+            )
         assert tick(store, CONFIG, "http://handler", now=NOW + 1)
+        with sqlite3.connect(store.db_path) as db:
+            assert db.execute(
+                "SELECT task_id,request_json FROM speculative_runs"
+            ).fetchone() == ("task:reminder:rem_1:1", "{}")
         assert (
             post.call_args_list[0].args[0].data == post.call_args_list[1].args[0].data
         )
