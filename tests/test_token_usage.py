@@ -61,6 +61,33 @@ class TokenUsageTests(unittest.TestCase):
                 )
             ]
 
+    def test_mixed_stdout_preserves_model_order_in_live_and_replayed_usage(self):
+        noise = json.dumps(
+            {
+                "method": "item/commandExecution/outputDelta",
+                "params": {"delta": "thread/tokenUsage/updated" * 500},
+            }
+        )
+        self.assertIsNone(token_usage.prepare("executor_stdout", {"content": noise}))
+        lines = [
+            "invalid",
+            noise,
+            json.dumps(
+                {"method": "chatting/modelSelected", "params": {"model": "first"}}
+            ),
+            json.dumps({"method": "model/rerouted", "params": {"toModel": "second"}}),
+        ]
+        self.append("executor_stdout", {"content": "\n".join(lines)})
+        self.usage()
+        live = self.rows()
+        self.assertEqual(live[0]["model"], "second")
+        with sqlite3.connect(self.path) as connection:
+            connection.row_factory = sqlite3.Row
+            connection.execute("DELETE FROM model_token_usage")
+            connection.commit()
+            self.assertEqual(backfill(connection, since="2000"), 1)
+        self.assertEqual(self.rows(), live)
+
     def test_personal_calls_keep_failed_attempts_and_unknown_usage(self):
         for call_id, usage in (
             (

@@ -44,7 +44,12 @@ def backfill(connection: sqlite3.Connection, *, since: str) -> int:
                 "SELECT count(*) FROM model_token_usage"
             ).fetchone()[0]
             for event in rows:
-                token_usage.project(connection, event)
+                detail = json.loads(event["detail_json"])
+                usage = token_usage.prepare(
+                    event["phase"], detail if isinstance(detail, dict) else {}
+                )
+                if usage is not None:
+                    token_usage.project(connection, event, usage)
             inserted += (
                 connection.execute("SELECT count(*) FROM model_token_usage").fetchone()[
                     0
