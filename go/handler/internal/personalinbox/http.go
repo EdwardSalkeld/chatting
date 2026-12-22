@@ -100,9 +100,13 @@ func (service *Service) RegisterRoutes(mux *http.ServeMux) {
 			http.Error(writer, "ledger message unavailable", http.StatusNotFound)
 			return
 		}
-		paths, unavailable, err := service.ledgerPDFs(request.Context(), messages[0])
-		if err != nil || unavailable {
+		paths, unavailable, reason, err := service.ledgerPDFsDetailed(request.Context(), messages[0])
+		if err != nil {
 			http.Error(writer, "PDF staging unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if unavailable {
+			http.Error(writer, "PDF staging unavailable: "+reason, http.StatusServiceUnavailable)
 			return
 		}
 		writer.Header().Set("Content-Type", "application/json")

@@ -3,6 +3,7 @@ package personalinbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -57,6 +58,29 @@ func TestLedgerAttachmentAPIStagesKnownMessage(t *testing.T) {
 type pdfMail struct {
 	*fakeMail
 	downloads int
+}
+
+type failingPDFMail struct{ *fakeMail }
+
+func (mail *failingPDFMail) DownloadPDF(context.Context, string, int64) ([]byte, error) {
+	return nil, errors.New("private token or URL must never appear")
+}
+
+func TestLedgerAttachmentAPISanitizesDownloadError(t *testing.T) {
+	service, fake, _, _ := fixture(t)
+	service.Mail = &failingPDFMail{fakeMail: fake}
+	service.AttachmentRoot = t.TempDir()
+	message := Message{ID: "invoice", LedgerEligible: true, Attachments: []jmap.BodyPart{{Type: "application/pdf", BlobID: "blob1", Size: 100}}}
+	if err := service.Store.insertMessage(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	service.RegisterRoutes(mux)
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/personal-inbox/ledger-attachments", strings.NewReader(`{"message_id":"invoice"}`)))
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "mail_download_failed") || strings.Contains(response.Body.String(), "private") {
+		t.Fatalf("unsafe or missing error: status=%d body=%s", response.Code, response.Body.String())
+	}
 }
 
 func (mail *pdfMail) DownloadPDF(_ context.Context, _ string, _ int64) ([]byte, error) {
