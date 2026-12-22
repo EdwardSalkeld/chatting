@@ -6,6 +6,38 @@ and task links, without another stdout/stderr copy. The full execution result
 remains available in memory to recovery logic. App-server request journals are
 separate files used for retry safety; these commands do not modify them.
 
+## Executor output
+
+Each worker database has a sibling directory named `<database>.transcripts`.
+Keep it on a local filesystem with advisory locking and back it up together
+with the database. Take a consistent snapshot or stop the worker first.
+The directory is created with mode 0700 and files with 0600. Treat these
+files as sensitive. The filename is the SHA-256 of the run ID plus `.jsonl`.
+
+The worker appends one JSON object per stdout or stderr chunk. It locks the
+run file, removes any incomplete final line and syncs the new line before
+publishing its offset, length and checksum in SQLite. The activity ID orders
+chunks across streams. Token accounting commits with the activity row.
+A crash before commit can leave a complete line without a reference.
+Readers skip it and retention removes it with the rest of the file.
+
+A file write error logs the failure and falls back to inline SQLite for
+that chunk. If SQLite also runs out of space, its error propagates. Missing
+or damaged output produces a visible placeholder and a service journal error.
+Token replay cannot reconstruct missing output. Already recorded usage survives.
+
+Set `CHATTING_INLINE_TRANSCRIPTS=1` and restart the worker to write new
+output inline. Both formats remain readable. For a binary rollback use a
+release that understands file references. Older binaries cannot display them.
+Leave existing inline history to expire normally.
+
+The diagnostic retention period applies from completion. Interrupted runs
+can expire once their inbox task has completed and aged out of the window.
+Maintenance unlinks a file only after its last activity row has expired.
+A failed unlink leaves the file registered for the next cleanup. SQLite
+file size metrics exclude transcript files and SQLite can reuse freed pages
+without shrinking the database.
+
 ## Scheduled maintenance
 
 Set a cron expression in the handler configuration to enable built-in maintenance:
