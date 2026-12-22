@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import logging
@@ -20,6 +21,48 @@ def database_path(connection: sqlite3.Connection) -> str:
 def path(db: str, run_id: str) -> Path:
     name = hashlib.sha256(run_id.encode()).hexdigest()
     return Path(f"{Path(db).resolve()}.transcripts") / f"{name}.jsonl"
+
+
+def _sync_directory(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def append(file: Path, payload: str) -> str:
+    if not file.parent.exists():
+        file.parent.mkdir(mode=0o700, exist_ok=True)
+        _sync_directory(file.parent.parent)
+    if file.parent.is_symlink():
+        raise OSError("refusing symlinked transcript directory")
+    data = payload.encode() + b"\n"
+    fd = os.open(file, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "a+b", buffering=0) as stream:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        end = stream.seek(0, os.SEEK_END)
+        # Only a torn final line can be discarded. A complete but uncommitted
+        # line is invisible because readers use exact ranges from SQLite.
+        offset = end
+        while offset and os.pread(fd, 1, offset - 1) != b"\n":
+            start = max(0, offset - 8192)
+            block = os.pread(fd, offset - start, start)
+            newline = block.rfind(b"\n")
+            if newline >= 0:
+                offset = start + newline + 1
+                break
+            offset = start
+        if offset != end:
+            stream.truncate(offset)
+        if stream.write(data) != len(data):
+            raise OSError("short transcript write")
+        os.fsync(fd)
+        if end == 0:
+            _sync_directory(file.parent)
+    return json.dumps(
+        {"transcript": [offset, len(data), hashlib.sha256(data).hexdigest()]}
+    )
 
 
 def read(db: str, row: sqlite3.Row) -> dict:

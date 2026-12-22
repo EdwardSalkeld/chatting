@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import time
 import json
@@ -1817,6 +1818,26 @@ class SQLiteStateStore:
             raise ValueError("summary is required")
         detail_json = json.dumps(detail, sort_keys=True)
         usage = token_usage.prepare(phase, detail)
+        if (
+            phase in transcripts.OUTPUT
+            and run_id
+            and task_id
+            and os.environ.get("CHATTING_INLINE_TRANSCRIPTS") != "1"
+        ):
+            file = transcripts.path(self._db_path, run_id)
+            try:
+                if not file.exists():
+                    # Register before writing so a crash cannot orphan the file.
+                    with self._transaction() as connection:
+                        connection.execute(
+                            "INSERT OR IGNORE INTO transcript_files(run_id, task_id) VALUES (?, ?)",
+                            (run_id, task_id),
+                        )
+                detail_json = transcripts.append(file, detail_json)
+            except OSError:
+                transcripts.LOGGER.exception(
+                    "Transcript write failed for %s, storing inline", file
+                )
         with self._transaction() as connection:
             cursor = connection.execute(
                 """
