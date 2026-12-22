@@ -283,6 +283,11 @@ func (client *Client) Session(ctx context.Context) (Session, error) {
 	return session, nil
 }
 
+// AttachmentStatusError carries only an HTTP status, never the download URL or credentials.
+type AttachmentStatusError struct{ Status int }
+
+func (err *AttachmentStatusError) Error() string { return "attachment download rejected" }
+
 // DownloadPDF fetches a bounded attachment using the server's JMAP download
 // template. The download host must match the API host or Fastmail's
 // documented attachment host.
@@ -317,7 +322,7 @@ func (client *Client) DownloadPDF(ctx context.Context, blobID string, limit int6
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("attachment download rejected")
+		return nil, &AttachmentStatusError{Status: response.StatusCode}
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || int64(len(data)) > limit || !bytes.HasPrefix(data, []byte("%PDF-")) {

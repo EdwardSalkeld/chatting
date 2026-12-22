@@ -3,11 +3,14 @@ package personalinbox
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/EdwardSalkeld/chatting/go/handler/internal/connectors/jmap"
 )
 
 const maxLedgerPDFBytes = 10 * 1024 * 1024
@@ -20,8 +23,15 @@ type pdfDownloader interface {
 // ledgerPDFs keeps a bounded, retryable copy in the shared attachment area.
 // A missing or unsupported PDF is reported to the worker as a review case.
 func (service *Service) ledgerPDFs(ctx context.Context, message Message) ([]string, bool, error) {
+	paths, incomplete, _, err := service.ledgerPDFsDetailed(ctx, message)
+	return paths, incomplete, err
+}
+
+// ledgerPDFsDetailed reports only fixed, non-sensitive diagnostic categories.
+func (service *Service) ledgerPDFsDetailed(ctx context.Context, message Message) ([]string, bool, string, error) {
 	var paths []string
 	incomplete := false
+	reason := ""
 	candidates := 0
 	root := filepath.Join(service.AttachmentRoot, "personal-inbox-ledger")
 	downloader, ok := service.Mail.(pdfDownloader)
@@ -32,13 +42,14 @@ func (service *Service) ledgerPDFs(ctx context.Context, message Message) ([]stri
 		candidates++
 		if !ok || service.AttachmentRoot == "" || part.BlobID == "" || part.Size > maxLedgerPDFBytes || candidates > maxLedgerPDFs {
 			incomplete = true
+			reason = "attachment_unavailable_or_limit"
 			continue
 		}
 		if err := os.MkdirAll(root, 0755); err != nil {
-			return nil, false, err
+			return nil, false, "", err
 		}
 		if err := os.Chmod(root, 0755); err != nil {
-			return nil, false, err
+			return nil, false, "", err
 		}
 		id := sha256.Sum256([]byte(service.Config.Account + "\x00" + message.ID + "\x00" + part.BlobID))
 		name := filepath.Join(root, fmt.Sprintf("%x.pdf", id))
@@ -46,11 +57,28 @@ func (service *Service) ledgerPDFs(ctx context.Context, message Message) ([]stri
 			data, err := downloader.DownloadPDF(ctx, part.BlobID, maxLedgerPDFBytes)
 			if err != nil {
 				incomplete = true
+				var status *jmap.AttachmentStatusError
+				if errors.As(err, &status) && status.Status >= 100 && status.Status <= 599 {
+					reason = fmt.Sprintf("download_http_%d", status.Status)
+					continue
+				}
+				switch err.Error() {
+				case "invalid JMAP download endpoint":
+					reason = "invalid_download_endpoint"
+				case "attachment download rejected":
+					reason = "download_rejected"
+				case "attachment download failed":
+					reason = "download_connection_failed"
+				case "invalid or oversized PDF":
+					reason = "invalid_or_oversized_pdf"
+				default:
+					reason = "mail_download_failed"
+				}
 				continue
 			}
 			tmp, err := os.CreateTemp(root, ".pdf-*")
 			if err != nil {
-				return nil, false, err
+				return nil, false, "", err
 			}
 			tmpName := tmp.Name()
 			_, err = tmp.Write(data)
@@ -65,13 +93,13 @@ func (service *Service) ledgerPDFs(ctx context.Context, message Message) ([]stri
 			}
 			if err != nil {
 				os.Remove(tmpName)
-				return nil, false, err
+				return nil, false, "", err
 			}
 		} else if err != nil {
-			return nil, false, err
+			return nil, false, "", err
 		}
 		if err := os.Chtimes(name, time.Now(), time.Now()); err != nil {
-			return nil, false, err
+			return nil, false, "", err
 		}
 		paths = append(paths, name)
 	}
@@ -87,5 +115,5 @@ func (service *Service) ledgerPDFs(ctx context.Context, message Message) ([]stri
 			}
 		}
 	}
-	return paths, incomplete, nil
+	return paths, incomplete, reason, nil
 }
