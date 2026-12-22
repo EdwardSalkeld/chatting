@@ -215,6 +215,7 @@ def tick(store, config: dict, handler_url: str, *, now: float | None = None) -> 
     task_id = f"task:reminder:{reminder['reminder_id']}:{reminder['revision']}"
     with store._transaction() as db:
         db.execute(
-            "UPDATE speculative_runs SET task_id=? WHERE id=?", (task_id, run_id)
+            "UPDATE speculative_runs SET task_id=?, request_json='{}' WHERE id=?",
+            (task_id, run_id),
         )
     return True

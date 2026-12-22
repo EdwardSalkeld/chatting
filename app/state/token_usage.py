@@ -139,6 +139,9 @@ def project(connection: sqlite3.Connection, event: sqlite3.Row, detail: dict) ->
             "UPDATE model_token_usage SET run_id = ? WHERE task_id = ?",
             (event["run_id"], task_id),
         )
+        connection.execute(
+            "DELETE FROM model_usage_context WHERE task_id=?", (task_id,)
+        )
         return
     for message in detail["messages"]:
         method = message.get("method")

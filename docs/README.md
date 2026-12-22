@@ -3,6 +3,7 @@
 - [Platform interface](platform-interface.md): unified private UI, build and API gateway
 - [Operations](operations.md): runtime requirements, process interfaces and the worker's supervisors
 - [Database maintenance](database-maintenance.md): duplicate transcript cleanup and configurable diagnostic retention
+- [Data retention](data-retention.md) covers diagnostic, recovery and long-lived state.
 - [Message flow](bbmb-message-flow.md): how tasks and replies move between handler and worker
 - [Testing](testing.md)
 - [Test suite audit](test-suite-audit.md): counts, consolidation and removed duplication
