@@ -408,9 +408,9 @@ def test_inbox_cli_uses_read_only_database(database, monkeypatch, capsys):
     path = database.execute("PRAGMA database_list").fetchone()[2]
     connect = sqlite3.connect
 
-    def read_only(uri, **kwargs):
-        assert uri.endswith("?mode=ro") and kwargs["uri"]
-        return connect(uri, **kwargs)
+    def read_only(filename, **kwargs):
+        assert filename.endswith("?mode=ro") and kwargs["uri"]
+        return connect(filename, **kwargs)
 
     monkeypatch.setattr(sqlite3, "connect", read_only)
     monkeypatch.setattr(sys, "argv", ["maintenance", "inspect-inbox", "--db", path])
