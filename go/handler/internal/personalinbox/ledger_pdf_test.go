@@ -2,13 +2,57 @@ package personalinbox
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/connectors/jmap"
 )
+
+func TestLedgerAttachmentAPIStagesKnownMessage(t *testing.T) {
+	service, fake, _, _ := fixture(t)
+	service.Mail = &pdfMail{fakeMail: fake}
+	service.AttachmentRoot = t.TempDir()
+	message := Message{ID: "invoice", LedgerEligible: true, Attachments: []jmap.BodyPart{{Type: "application/pdf", BlobID: "blob1", Size: 100}}}
+	if err := service.Store.insertMessage(context.Background(), message); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	service.RegisterRoutes(mux)
+	request := httptest.NewRequest(http.MethodPost, "/api/personal-inbox/ledger-attachments", strings.NewReader(`{"message_id":"invoice"}`))
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	var result struct {
+		Paths []string `json:"paths"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || len(result.Paths) != 1 {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	if _, err := os.Stat(result.Paths[0]); err != nil {
+		t.Fatal(err)
+	}
+	unknown := httptest.NewRecorder()
+	mux.ServeHTTP(unknown, httptest.NewRequest(http.MethodPost, "/api/personal-inbox/ledger-attachments", strings.NewReader(`{"message_id":"other"}`)))
+	if unknown.Code != http.StatusNotFound {
+		t.Fatalf("unknown status %d", unknown.Code)
+	}
+	unsafe := httptest.NewRecorder()
+	mux.ServeHTTP(unsafe, httptest.NewRequest(http.MethodPost, "/api/personal-inbox/ledger-attachments", strings.NewReader(`{"message_id":"invoice","blob_id":"arbitrary"}`)))
+	if unsafe.Code != http.StatusBadRequest {
+		t.Fatalf("unsafe status %d", unsafe.Code)
+	}
+	service.AttachmentRoot = ""
+	unavailable := httptest.NewRecorder()
+	mux.ServeHTTP(unavailable, httptest.NewRequest(http.MethodPost, "/api/personal-inbox/ledger-attachments", strings.NewReader(`{"message_id":"invoice"}`)))
+	if unavailable.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable status %d", unavailable.Code)
+	}
+}
 
 type pdfMail struct {
 	*fakeMail
