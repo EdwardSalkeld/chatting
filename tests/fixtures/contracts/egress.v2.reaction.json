@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "message_type": "chatting.egress.v2",
+  "task_id": "task:telegram:fixture:1",
+  "envelope_id": "telegram:fixture:1",
+  "trace_id": "trace:fixture:telegram:1",
+  "event_id": "evt:task:telegram:fixture:1:adhoc:1778576403000000000",
+  "event_kind": "incremental",
+  "emitted_at": "2026-05-12T09:00:03Z",
+  "message": {
+    "channel": "telegram_reaction",
+    "target": "-100",
+    "body": "👍",
+    "metadata": {"message_id": 42}
+  }
+}
