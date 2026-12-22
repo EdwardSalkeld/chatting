@@ -116,6 +116,20 @@ names match the existing `worker_database_maintenance` cleanup counts.
 - `status` is `ok` or the SQLite error name or exception type. A failed phase
   still reports timings and propagates the error.
 
+## Measure inbox payloads
+
+```sh
+chatting-db-maintenance inspect-inbox --db /path/to/worker.db --retention-days 14
+```
+
+This optional read-only scan reports row counts and serialized payload bytes
+by category, omitting empty groups. It prints no message content or identifiers.
+`heartbeat` and `other` are completed candidates older than the UTC cutoff.
+`protected` includes recent or unfinished tasks, outstanding receipts, pending
+sends, leases and unresolved parent or child work. The result estimates payload
+volume only. It neither changes retention nor predicts physical disk savings.
+Run it outside peak traffic because the read snapshot can delay WAL recycling.
+
 ## Explicit maintenance commands
 
 Run these commands as the database's owning user when a one-off cleanup is useful.

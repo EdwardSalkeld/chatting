@@ -238,3 +238,33 @@ def maintain_worker(
         100,
     )
     return counts
+
+
+def inspect_inbox(
+    connection: sqlite3.Connection, cutoff: str
+) -> dict[str, dict[str, int]]:
+    """Measure candidate payloads without loading message bodies into Python."""
+    rows = connection.execute(
+        """
+        SELECT CASE
+          WHEN w.state != 'completed' OR w.lease_owner IS NOT NULL
+            OR julianday(w.updated_at) IS NULL OR julianday(w.updated_at) >= julianday(?)
+            OR NOT json_valid(w.task_payload_json)
+            OR EXISTS (SELECT 1 FROM task_deliveries d WHERE d.task_id=w.task_id)
+            OR w.task_id IN (SELECT task_id FROM egress_outbox WHERE publish_state!='acked')
+            OR EXISTS (SELECT 1 FROM worker_inbox child
+                       WHERE child.parent_task_id=w.task_id AND child.state!='completed')
+            OR EXISTS (SELECT 1 FROM worker_inbox parent
+                       WHERE parent.task_id=w.parent_task_id AND parent.state!='completed')
+            THEN 'protected'
+          WHEN json_extract(w.task_payload_json,'$.envelope.source')='internal'
+            AND json_extract(w.task_payload_json,'$.envelope.reply_channel.type')='internal'
+            AND json_extract(w.task_payload_json,'$.envelope.reply_channel.target')='heartbeat'
+            THEN 'heartbeat'
+          ELSE 'other'
+        END AS category, count(*), sum(length(CAST(w.task_payload_json AS BLOB)))
+        FROM worker_inbox w GROUP BY category
+    """,
+        (cutoff,),
+    )
+    return {category: {"rows": count, "bytes": size} for category, count, size in rows}

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.state.maintenance import (
+    inspect_inbox,
     prune_worker_diagnostics,
     strip_audit_transcripts,
     maintain_worker,
@@ -342,3 +343,76 @@ def test_outbox_rechecks_delivery_status_before_delete(database):
     assert database.execute("SELECT publish_state FROM egress_outbox").fetchone() == (
         "pending",
     )
+
+
+def test_inbox_report_respects_cutoff_and_delivery_state(database):
+    cutoff = "2026-12-01T00:00:00Z"
+    old = "2026-11-30T23:59:59Z"
+    heartbeat = json.dumps(
+        {
+            "envelope": {
+                "source": "internal",
+                "reply_channel": {"type": "internal", "target": "heartbeat"},
+            }
+        }
+    )
+    other = json.dumps(
+        {"envelope": {"source": "im", "content": "private 🦜"}}, ensure_ascii=False
+    )
+    for task in (
+        "heartbeat",
+        "ordinary",
+        "active",
+        "cutoff",
+        "delivery",
+        "send",
+        "lease",
+        "child",
+        "parent",
+    ):
+        database.execute(
+            """INSERT INTO worker_inbox
+        (task_id,conversation_id,task_payload_json,state,staged_at,updated_at,lease_owner,parent_task_id)
+        VALUES (?,'conv',?,?,?,?,?,?)""",
+            (
+                task,
+                heartbeat if task == "heartbeat" else other,
+                "active" if task in ("active", "child") else "completed",
+                old,
+                cutoff if task == "cutoff" else old,
+                "supervisor" if task == "lease" else None,
+                "parent" if task == "child" else None,
+            ),
+        )
+    database.execute(
+        "INSERT INTO task_deliveries VALUES ('g','delivery','q','receipt',0)"
+    )
+    database.execute(
+        """INSERT INTO egress_outbox
+      (event_id,task_id,sequence,event_kind,payload_json,publish_state,created_at,updated_at)
+      VALUES ('e','send',1,'completion','{}','pending_publish',?,?)""",
+        (old, old),
+    )
+    database.commit()
+    database.execute("PRAGMA query_only=ON")
+    result = inspect_inbox(database, cutoff)
+    assert result == {
+        "heartbeat": {"rows": 1, "bytes": len(heartbeat.encode())},
+        "other": {"rows": 1, "bytes": len(other.encode())},
+        "protected": {"rows": 7, "bytes": 7 * len(other.encode())},
+    }
+    assert inspect_inbox(database, cutoff) == result
+
+
+def test_inbox_cli_uses_read_only_database(database, monkeypatch, capsys):
+    path = database.execute("PRAGMA database_list").fetchone()[2]
+    connect = sqlite3.connect
+
+    def read_only(uri, **kwargs):
+        assert uri.endswith("?mode=ro") and kwargs["uri"]
+        return connect(uri, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", read_only)
+    monkeypatch.setattr(sys, "argv", ["maintenance", "inspect-inbox", "--db", path])
+    maintenance_main()
+    assert json.loads(capsys.readouterr().out)["payloads"] == {}
