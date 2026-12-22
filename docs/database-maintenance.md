@@ -4,7 +4,8 @@ The activity event log is the stored executor transcript, for both live and
 completed runs. Audit events retain the outcome, errors, attempts, model choice
 and task links, without another stdout/stderr copy. The full execution result
 remains available in memory to recovery logic. App-server request journals are
-separate files used for retry safety; these commands do not modify them.
+separate files used for retry safety. Only scheduled worker maintenance
+compacts them.
 
 ## Executor output
 
@@ -37,6 +38,23 @@ Maintenance unlinks a file only after its last activity row has expired.
 A failed unlink leaves the file registered for the next cleanup. SQLite
 file size metrics exclude transcript files and SQLite can reuse freed pages
 without shrinking the database.
+
+## Recovery journals
+
+New completed app-server journals record the task ID alongside the result.
+After inbox cleanup, the worker checks idle session directories under
+`<database>.sessions`. A journal must be older than the retention window
+and match a completed task whose inbox payload has already been cleared.
+A live session owner, migration lock or pending request defers cleanup.
+The worker never waits for the session locks or takes a SQLite write lock
+to rewrite a journal.
+
+The worker atomically replaces each eligible result with a cached outcome
+that omits stdout and stderr. A duplicate request still receives the outcome
+without executing the turn. The scheduled count `journal_outputs` reports
+the number of rewritten journals. Older results without task IDs, submitted
+requests and uncertain outcomes remain in place. A file timestamp alone
+cannot establish that work has finished.
 
 ## Scheduled maintenance
 
