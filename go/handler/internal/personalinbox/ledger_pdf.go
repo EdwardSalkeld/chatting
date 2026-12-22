@@ -57,6 +57,16 @@ func (service *Service) ledgerPDFsDetailed(ctx context.Context, message Message)
 			data, err := downloader.DownloadPDF(ctx, part.BlobID, maxLedgerPDFBytes)
 			if err != nil {
 				incomplete = true
+				var endpoint *jmap.DownloadEndpointError
+				if errors.As(err, &endpoint) {
+					switch endpoint.Reason {
+					case "missing_download_url", "malformed_download_url", "unsafe_download_url", "unknown_download_template", "untrusted_download_host":
+						reason = endpoint.Reason
+					default:
+						reason = "invalid_download_endpoint"
+					}
+					continue
+				}
 				var status *jmap.AttachmentStatusError
 				if errors.As(err, &status) && status.Status >= 100 && status.Status <= 599 {
 					reason = fmt.Sprintf("download_http_%d", status.Status)
