@@ -56,6 +56,7 @@ ALLOWED_WORKER_CONFIG_KEYS = frozenset(
         "instructions_repo",
         "db_path",
         "handler_egress_url",
+        "handler_api_url",
         "max_attempts",
         "max_loops",
         "poll_timeout_seconds",
@@ -251,6 +252,11 @@ def main() -> int:
         default_value=DEFAULT_HANDLER_EGRESS_URL,
         setting_name="handler_egress_url",
     )
+    handler_api_url = _resolve_str(
+        config.get("handler_api_url"),
+        default_value="http://127.0.0.1:9464",
+        setting_name="handler_api_url",
+    )
     max_attempts = _resolve_int(
         config.get("max_attempts"), default_value=2, setting_name="max_attempts"
     )
@@ -400,7 +406,7 @@ def main() -> int:
                     speculative_tick(
                         store,
                         speculative_config,
-                        handler_egress_url.rsplit("/", 1)[0],
+                        handler_api_url,
                     )
                 except Exception:
                     LOGGER.exception("speculative_work_tick_failed")
