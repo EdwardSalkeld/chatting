@@ -223,6 +223,8 @@ class WorkerRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(activity[1]["phase"], "executor_stderr")
         self.assertEqual(activity[2]["phase"], "executor_stdout")
+        for event in activity[1:3]:
+            self.assertEqual(event["run_id"], result.run_record.run_id)
         self.assertEqual(activity[1]["detail"]["content"], "executor stderr")
         self.assertEqual(activity[2]["detail"]["content"], "executor stdout")
 
