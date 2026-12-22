@@ -115,6 +115,8 @@ CREATE TABLE IF NOT EXISTS egress_outbox (
 );
 CREATE INDEX IF NOT EXISTS egress_outbox_pending_order
     ON egress_outbox (publish_state, task_id, sequence, created_at);
+CREATE INDEX IF NOT EXISTS egress_outbox_unacked_task
+    ON egress_outbox(task_id) WHERE publish_state!='acked';
 CREATE TABLE IF NOT EXISTS transcript_files (
     run_id TEXT PRIMARY KEY,
     task_id TEXT NOT NULL,
@@ -1340,10 +1342,29 @@ class SQLiteStateStore:
             ).fetchone()
         return 0 if row is None else int(row["count"])
 
+    def inbox_conversation_id(self, task_id: str) -> str | None:
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                "SELECT conversation_id FROM worker_inbox WHERE task_id=?", (task_id,)
+            ).fetchone()
+        return row[0] if row else None
+
+    def inbox_message_id(self, task_id: str) -> int | None:
+        with closing(self._connect()) as connection:
+            row = connection.execute(
+                """SELECT COALESCE(json_extract(task_payload_json,'$.envelope.reply_channel.metadata.message_id'),
+                                  json_extract(task_payload_json,'$.message_id'))
+                   FROM worker_inbox WHERE task_id=?""",
+                (task_id,),
+            ).fetchone()
+        return row[0] if row and isinstance(row[0], int) and row[0] > 0 else None
+
     def get_inbox_task(self, *, task_id: str) -> InboxTask | None:
         with closing(self._connect()) as connection:
             row = connection.execute(
-                "SELECT * FROM worker_inbox WHERE task_id = ?", (task_id,)
+                """SELECT * FROM worker_inbox WHERE task_id = ?
+                   AND json_type(task_payload_json,'$.envelope')='object'""",
+                (task_id,),
             ).fetchone()
         return None if row is None else _inbox_task_from_row(row)
 

@@ -68,20 +68,27 @@ opens the worker database. Paths and policy are configuration; schema knowledge
 and all cleanup SQL belong to this repository.
 
 One retention window applies to run/audit/activity diagnostics, acknowledged
-outbox entries, and handler delivery/deduplication history. Worker maintenance
+outbox entries, completed inbox payloads and handler delivery/deduplication history. Worker maintenance
 expires old diagnostics and deletes
 acknowledged outbox entries whose last update is older than that window.
 Unacknowledged sends, unfinished inbox work and active handler task-ledger
 entries are protected regardless of age. The handler's optional legacy
 diagnostic tables are handled when present; a fresh Go handler database works too.
-Conversation history, workspaces/routes, inbox state and token accounting are
-preserved.
+The worker also compacts completed inbox rows older than the window from
+their last update, including existing rows. The `worker_inbox` count reports
+how many payloads were cleared. Each task ID and completion record stays
+in place so broker redelivery can be acknowledged without executing again.
+The original queued message is irrecoverable from that row. The JSON field
+keeps only the message ID for reactions when available, otherwise `{}`.
+A lease, outstanding receipt, unacknowledged send or unfinished parent or
+child protects the payload. Conversation history, routing, schedules and
+token accounting have independent lifetimes.
 
 Each worker phase searches for expired rows in rowid order without holding
 the writer lock. It takes the lock only for a nonempty candidate batch and
-rechecks age, task state and any delivery conditions before deleting. A row
+rechecks age, task state and any delivery conditions before writing. A row
 that becomes eligible after the scan passes it can wait until the next run.
-A phase with nothing to delete takes no writer lock.
+A phase with nothing to change takes no writer lock.
 
 Cleanup counts and failures are logged by each process. A failed handler cleanup
 is retried on the next ingress poll without stopping normal polling. Worker task
@@ -126,7 +133,7 @@ This optional read-only scan reports row counts and serialized payload bytes
 by category, omitting empty groups. It prints no message content or identifiers.
 `heartbeat` and `other` are completed candidates older than the UTC cutoff.
 `protected` includes recent or unfinished tasks, outstanding receipts, pending
-sends, leases and unresolved parent or child work. The result estimates payload
+sends, leases, unresolved parent or child work and already compacted rows. The result estimates payload
 volume only. It neither changes retention nor predicts physical disk savings.
 Run it outside peak traffic because the read snapshot can delay WAL recycling.
 
@@ -158,8 +165,8 @@ are terminal outcomes; their audit task links are consulted before deletion.
 Unfinished inbox state is rechecked within each deletion transaction.
 
 These two explicit commands only modify diagnostics. Scheduled maintenance also
-prunes acknowledged outbox history using the same retention window. Conversation
-history, work item/routing state, inbox payloads and token usage
+prunes acknowledged outbox history and compacts completed inbox payloads. Conversation
+history, work item/routing state and token usage
 are preserved, as are external actions such as comments and pull requests.
 Dead letters expire with their run diagnostics, using the same retention window
 and protection for unfinished inbox tasks. Previously orphaned dead letters

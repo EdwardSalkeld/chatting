@@ -11,7 +11,7 @@ does not shorten the lifetime of the other stores.
 | --- | --- |
 | `run_records`, `audit_events`, `dead_letters`, `worker_activity_events`, `transcript_files` and JSONL | Diagnostic window. Protect unfinished inbox work. File-backed runs wait for completion and removal of the last reference. |
 | `egress_outbox` | Keep unsent and unacknowledged messages. Expire acknowledged rows after the window from their last update, protecting unfinished tasks. |
-| `worker_inbox` | Currently retains the full envelope even after completion. The task ID and completed state prevent re-execution on redelivery. Follow-up links preserve conversation order. |
+| `worker_inbox` | Scheduled maintenance clears the envelope after the diagnostic window from completion once delivery and related work have settled. Keep the message ID for reactions. The task ID and completed state prevent re-execution on redelivery. Follow-up links preserve conversation order. |
 | `task_deliveries`, `pickup_guard` | Keep receipts until broker resolution. A guard protects uncertain pickup until its deadline. A later pickup can replace it. |
 | `invalid_broker_tasks` | Manual quarantine. Verify the poison message and its disposition before clearing a GUID. |
 | `conversation_routes`, `conversation_executors`, `work_items`, `work_item_events`, `work_item_session_aliases`, `worker_schema_migrations` | Durable identity, preferences and migration state. A later event can resume a dormant item. |
@@ -39,15 +39,13 @@ does not shorten the lifetime of the other stores.
 
 ## Sizing and next decisions
 
-At one heartbeat per minute, retaining every payload adds 1,440 envelopes
-per day even with no user work. Compare completed inbox bytes by source
+At one heartbeat per minute, a 14-day window retains about 20,160 heartbeat
+envelopes plus work waiting for cleanup. Compact task IDs continue to accumulate. Compare completed inbox bytes by source
 with the JSONL directory and session journals separately. SQLite file size
 includes reusable pages and excludes both file stores. Check the same
 interval before and after cleanup. Keep the current diagnostic window until
 there is evidence for separate summary and transcript windows.
 
-Completed inbox bodies and completed request journals are the first
-candidates for compaction. Preserve routing and any reply anchor needed by
-the CLI. An old journal without a verifiable task link cannot safely be
+Completed request journals are the next candidates for compaction. An old journal without a verifiable task link cannot safely be
 classified by file age. Keep the explicit legacy audit command available
 for old databases without scanning them on every scheduled pass.
