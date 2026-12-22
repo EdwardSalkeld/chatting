@@ -375,6 +375,13 @@ notice linking to the email when the spending amount cannot otherwise be
 established, or when another PDF was processed only partially. The handler
 retains staged files for seven days after their last use and removes stale
 PDFs during inbox processing.
+
+For an investigation, an authorized local agent can request a fresh staging
+attempt by POSTing `{"message_id":"..."}` to the loopback-only
+`/api/personal-inbox/ledger-attachments` endpoint. It returns shared paths for
+the PDFs attached to that stored, ledger-eligible message; it never accepts an
+arbitrary blob ID or exposes mailbox credentials. A failed or partial staging
+attempt returns 503. The endpoint does not itself create or change an entry.
 This applies to newly discovered mail; older messages are not replayed.
 The `ledger_publish` cycle step exposes extraction problems in the existing
 personal inbox health view.
