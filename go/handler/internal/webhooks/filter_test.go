@@ -11,6 +11,32 @@ import (
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/state/sqlite"
 )
 
+func TestInvalidShapeDiagnostic(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	f := &Filter{Store: store, Login: "ExampleBot"}
+	for _, tc := range []struct {
+		body, kind, field string
+	}{
+		{`{"issue":{"number":"private-value"}}`, "type_mismatch", "issue.number"},
+		{`{"changes":{"private-key":{"from":{"id":123}}}}`, "type_mismatch", "changes.from"},
+		{`{"issue":`, "invalid_json", ""},
+	} {
+		d, err := f.Evaluate(ctx, []byte(tc.body), "issues", "")
+		if err != nil || d.Reason != "invalid_event_shape" || d.ShapeError == nil || d.ShapeError.Kind != tc.kind || d.ShapeError.Field != tc.field {
+			t.Fatalf("body %s decision %+v detail %+v error %v", tc.body, d, d.ShapeError, err)
+		}
+		encoded, err := json.Marshal(d)
+		if err != nil || strings.Contains(string(encoded), "private") {
+			t.Fatalf("diagnostic contains payload data: %s, %v", encoded, err)
+		}
+	}
+}
+
 func TestTagWatchLifecycle(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "handler.db")

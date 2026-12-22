@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -17,13 +18,42 @@ type FilterStore interface {
 }
 
 type Decision struct {
-	Disposition string `json:"disposition"`
-	Reason      string `json:"reason"`
-	Watched     bool   `json:"watched"`
-	NewWatch    bool   `json:"new_watch,omitempty"`
+	Disposition string      `json:"disposition"`
+	Reason      string      `json:"reason"`
+	Watched     bool        `json:"watched"`
+	NewWatch    bool        `json:"new_watch,omitempty"`
+	ShapeError  *shapeError `json:"shape_error,omitempty"`
 	// Routing evidence only: never serialized into filter diagnostics or used
 	// to replace the original signed body for task identity/deduplication.
 	WorkflowTarget string `json:"-"`
+}
+
+// Shape errors expose only fixed field names, never values or raw error text.
+type shapeError struct {
+	Kind  string `json:"kind"`
+	Field string `json:"field,omitempty"`
+}
+
+func invalidShape(err error) Decision {
+	d := decision("needs_context", "invalid_event_shape")
+	d.ShapeError = &shapeError{Kind: "other"}
+	var mismatch *json.UnmarshalTypeError
+	var syntax *json.SyntaxError
+	switch {
+	case errors.As(err, &mismatch):
+		d.ShapeError.Kind = "type_mismatch"
+		if strings.HasPrefix(mismatch.Field, "changes.") && strings.HasSuffix(mismatch.Field, ".from") {
+			d.ShapeError.Field = "changes.from"
+			return d
+		}
+		switch mismatch.Field {
+		case "action", "sender.login", "assignee.login", "repository.full_name", "repository.default_branch", "issue.number", "issue.user.login", "issue.title", "issue.body", "issue.draft", "pull_request.number", "pull_request.user.login", "pull_request.title", "pull_request.body", "pull_request.draft", "comment.body", "review.body", "changes.from", "workflow_run.id", "workflow_run.workflow_id", "workflow_run.run_number", "workflow_run.run_attempt", "workflow_run.head_sha", "workflow_run.conclusion":
+			d.ShapeError.Field = mismatch.Field
+		}
+	case errors.As(err, &syntax):
+		d.ShapeError.Kind = "invalid_json"
+	}
+	return d
 }
 
 // Filter serializes decisions and state writes within the handler process.
@@ -106,7 +136,7 @@ func (f *Filter) Evaluate(ctx context.Context, body []byte, event, delivery stri
 	}
 	var p filterPayload
 	if err := json.Unmarshal(body, &p); err != nil {
-		return decision("needs_context", "invalid_event_shape"), nil
+		return invalidShape(err), nil
 	}
 	// Hash the event/body as well as recording the delivery ID. Headers are not
 	// signed; changing a delivery header must not bypass duplicate suppression.
