@@ -92,6 +92,10 @@ and a delivery are available. A stale or still-owned action returns 409.
 Speculative work is disabled unless `speculative_work.enabled` is true in the
 worker config. Configure an explicit list of local repository paths and jobs:
 
+The worker posts reminders to `handler_api_url` (default
+`http://127.0.0.1:9464`), the handler's metrics and management listener. Set
+this separately from `handler_egress_url` if that listener uses another address.
+
 ```json
 {
   "speculative_work": {
