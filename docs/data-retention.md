@@ -20,7 +20,7 @@ does not shorten the lifetime of the other stores.
 | `model_usage_context` | Temporary attempt and model selection. Drop on task finish. Replay uses a separate temporary table. Older or interrupted attempts can still leave rows. |
 | `codex_quota_snapshot`, `codex_quota_gate`, `speculative_unused_week`, `speculative_control` | Singletons for restart and pacing. Prometheus stores time series for remaining percentage, reset times, snapshot age via its timestamp, blocking and interrupted tasks. |
 | `codex_quota_retries`, `speculative_runs` | Retry counters and job rotation history currently accumulate. Keep the exact speculative request while submission is uncertain. Clear its body when the handler returns the reminder identity. |
-| App-server session directories | Thread identity and pending requests protect continuity and uncertain calls. Completed request journals also contain stdout and stderr for retry. They have no automatic expiry. Never remove a submitted request on age alone. |
+| App-server session directories | Thread identity and pending requests protect continuity and uncertain calls. After the window and inbox compaction, idle sessions shed duplicate stdout and stderr for linked completed requests. Retain cached outcomes and unlinked legacy journals. |
 | Notification triage and personal worker databases | `decisions`, `comments`, `classifications` and `ledger_attempts` have independent lifetimes. Preserve retry limits and decisions until the corresponding work is settled. |
 
 ## Handler
@@ -46,6 +46,6 @@ includes reusable pages and excludes both file stores. Check the same
 interval before and after cleanup. Keep the current diagnostic window until
 there is evidence for separate summary and transcript windows.
 
-Completed request journals are the next candidates for compaction. An old journal without a verifiable task link cannot safely be
+An old journal without a verifiable task link cannot safely be
 classified by file age. Keep the explicit legacy audit command available
 for old databases without scanning them on every scheduled pass.
