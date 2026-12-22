@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from app.broker import EgressQueueMessage, TaskQueueMessage
-from app.state import token_usage, work_items
+from app.state import token_usage, transcripts, work_items
 from app.timefmt import format_utc, parse_utc
 from app.models import (
     AttachmentRef,
@@ -114,6 +114,11 @@ CREATE TABLE IF NOT EXISTS egress_outbox (
 );
 CREATE INDEX IF NOT EXISTS egress_outbox_pending_order
     ON egress_outbox (publish_state, task_id, sequence, created_at);
+CREATE TABLE IF NOT EXISTS transcript_files (
+    run_id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL,
+    finished_at TEXT
+);
 CREATE TABLE IF NOT EXISTS worker_activity_events (
     activity_id INTEGER PRIMARY KEY AUTOINCREMENT,
     occurred_at TEXT NOT NULL,
@@ -1601,7 +1606,7 @@ class SQLiteStateStore:
                 "occurred_at": row["occurred_at"],
                 "phase": row["phase"],
                 "summary": row["summary"],
-                "detail": json.loads(row["detail_json"]),
+                "detail": transcripts.read(self._db_path, row),
                 "run_id": row["run_id"],
             }
             for row in rows
@@ -1849,6 +1854,11 @@ class SQLiteStateStore:
                     run_id,
                 ),
             )
+            if phase == "task_finished" and run_id:
+                connection.execute(
+                    "UPDATE transcript_files SET finished_at=? WHERE run_id=?",
+                    (format_utc(occurred_at), run_id),
+                )
             if usage is not None:
                 event = connection.execute(
                     """SELECT activity_id, occurred_at, task_id, work_item_id, run_id, phase
@@ -1948,7 +1958,7 @@ class SQLiteStateStore:
             query += " AND is_internal = 0"
         with closing(self._connect()) as connection:
             rows = connection.execute(f"{query} {tail}", params).fetchall()
-        return [_activity_from_row(row) for row in rows]
+        return [_activity_from_row(self._db_path, row) for row in rows]
 
 
 def _run_from_row(row: sqlite3.Row) -> RunRecord:
@@ -1984,7 +1994,7 @@ _ACTIVITY_COLUMNS = (
 )
 
 
-def _activity_from_row(row: sqlite3.Row) -> dict[str, object]:
+def _activity_from_row(db: str, row: sqlite3.Row) -> dict[str, object]:
     return {
         "activity_id": row["activity_id"],
         "occurred_at": row["occurred_at"],
@@ -1995,7 +2005,7 @@ def _activity_from_row(row: sqlite3.Row) -> dict[str, object]:
         "workflow": row["workflow"],
         "phase": row["phase"],
         "summary": row["summary"],
-        "detail": json.loads(row["detail_json"]),
+        "detail": transcripts.read(db, row),
         "is_internal": bool(row["is_internal"]),
     }
 
