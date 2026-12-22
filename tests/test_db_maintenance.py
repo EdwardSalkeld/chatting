@@ -251,7 +251,7 @@ def test_scheduled_maintenance_reports_each_phase(database, caplog):
     caplog.set_level("INFO", logger="app.state.maintenance")
     counts = maintain_worker(database, retention_days=14)
     messages = [r.message for r in caplog.records if r.name == "app.state.maintenance"]
-    assert len(messages) == len(counts) == 5
+    assert len(messages) == len(counts) == 6
     for phase in counts:
         message = next(m for m in messages if f"phase={phase} " in m)
         assert "status=ok" in message
@@ -403,6 +403,17 @@ def test_inbox_report_respects_cutoff_and_delivery_state(database):
     }
     assert inspect_inbox(database, cutoff) == result
 
+    database.execute("PRAGMA query_only=OFF")
+    now = datetime(2026, 12, 15, tzinfo=timezone.utc)
+    assert maintain_worker(database, retention_days=14, now=now)["worker_inbox"] == 2
+    assert {
+        row[0]
+        for row in database.execute(
+            "SELECT task_id FROM worker_inbox WHERE task_payload_json='{}'"
+        )
+    } == {"heartbeat", "ordinary"}
+    assert maintain_worker(database, retention_days=14, now=now)["worker_inbox"] == 0
+
 
 def test_inbox_cli_uses_read_only_database(database, monkeypatch, capsys):
     path = database.execute("PRAGMA database_list").fetchone()[2]
@@ -416,3 +427,54 @@ def test_inbox_cli_uses_read_only_database(database, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["maintenance", "inspect-inbox", "--db", path])
     maintenance_main()
     assert json.loads(capsys.readouterr().out)["payloads"] == {}
+
+
+def test_compaction_preserves_routing_and_redelivery(database):
+    from app.main_reply import _resolve_telegram_message_id
+    from tests.test_worker_inbox import _telegram_task
+
+    path = database.execute("PRAGMA database_list").fetchone()[2]
+    store = SQLiteStateStore(path)
+    task = _telegram_task(1, content="expired inbox text")
+    assert store.stage_inbox_task(task)
+    store.finish_inbox_task(parent_task_id=task.task_id)
+    database.execute("UPDATE worker_inbox SET updated_at='2000-01-01'")
+    database.commit()
+    assert maintain_worker(database, retention_days=14)["worker_inbox"] == 1
+    assert maintain_worker(database, retention_days=14)["worker_inbox"] == 0
+    store = SQLiteStateStore(path)
+    assert store.get_inbox_task(task_id=task.task_id) is None
+    assert store.inbox_conversation_id(task.task_id) == task.work_item_id
+    assert (
+        _resolve_telegram_message_id(
+            task_id=task.task_id, explicit_value=None, config={"db_path": path}
+        )
+        == 101
+    )
+    assert not store.stage_inbox_task(
+        task, broker_guid="redelivery", delivery=("queue", "receipt", 1e10)
+    )
+    assert store.claim_next_inbox_task() is None
+    assert store.completed_deliveries()[0]["guid"] == "redelivery"
+    assert json.loads(
+        database.execute("SELECT task_payload_json FROM worker_inbox").fetchone()[0]
+    ) == {"message_id": 101}
+
+
+def test_inbox_rechecks_new_receipt_before_compacting(database):
+    path = database.execute("PRAGMA database_list").fetchone()[2]
+    database.execute("""INSERT INTO worker_inbox(task_id,conversation_id,task_payload_json,state,staged_at,updated_at)
+        VALUES ('late','conv','{"envelope":{"source":"im"}}','completed','2000-01-01','2000-01-01')""")
+    database.commit()
+
+    def redeliver(sql):
+        if sql == "BEGIN IMMEDIATE":
+            database.set_trace_callback(None)
+            with sqlite3.connect(path) as writer:
+                writer.execute(
+                    "INSERT INTO task_deliveries VALUES ('g','late','q','receipt',0)"
+                )
+
+    database.set_trace_callback(redeliver)
+    assert maintain_worker(database, retention_days=14)["worker_inbox"] == 0
+    assert database.execute("SELECT count(*) FROM task_deliveries").fetchone()[0] == 1

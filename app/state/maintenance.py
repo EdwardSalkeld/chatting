@@ -124,9 +124,16 @@ def _prune_batches(
     predicate: str,
     cutoff: str,
     batch_size: int,
+    *,
+    update: str | None = None,
 ) -> int:
     """Scan once without the writer lock, then recheck only selected rows."""
-    deleted = 0
+    change = (
+        f"UPDATE {table} NOT INDEXED SET {update}"
+        if update
+        else f"DELETE FROM {table} NOT INDEXED"
+    )
+    changed = 0
     after = None
     with _phase(table) as timing:
         while True:
@@ -145,17 +152,17 @@ def _prune_batches(
             # One bound parameter even for large CLI batches.
             ids = json.dumps([row[0] for row in rows])
             with timing.batch(connection):
-                deleted += connection.execute(
-                    f"DELETE FROM {table} NOT INDEXED "
+                changed += connection.execute(
+                    f"{change} "
                     f"WHERE rowid IN (SELECT value FROM json_each(:ids)) AND ({predicate})",
                     {"ids": ids, "cutoff": cutoff},
                 ).rowcount
-            # A candidate can become protected before deletion. Advance by
+            # A candidate can become protected before the write. Advance by
             # selected rows even when the entire batch was spared.
             if len(rows) < batch_size:
                 break
             after = rows[-1][0]
-    return deleted
+    return changed
 
 
 def prune_worker_diagnostics(
@@ -222,12 +229,15 @@ def prune_worker_diagnostics(
 
 
 def maintain_worker(
-    connection: sqlite3.Connection, *, retention_days: int
+    connection: sqlite3.Connection, *, retention_days: int, now: datetime | None = None
 ) -> dict[str, int]:
     if retention_days <= 0:
         raise ValueError("retention days must be positive")
-    counts = prune_worker_diagnostics(connection, retention_days=retention_days)
-    cutoff = format_utc(datetime.now(timezone.utc) - timedelta(days=retention_days))
+    now = now or datetime.now(timezone.utc)
+    counts = prune_worker_diagnostics(
+        connection, retention_days=retention_days, now=now
+    )
+    cutoff = format_utc(now - timedelta(days=retention_days))
     counts["egress_outbox"] = _prune_batches(
         connection,
         "egress_outbox",
@@ -237,7 +247,35 @@ def maintain_worker(
         cutoff,
         100,
     )
+    counts["worker_inbox"] = _prune_batches(
+        connection,
+        "worker_inbox",
+        _COMPACTABLE,
+        cutoff,
+        100,
+        update="""task_payload_json = CASE
+          WHEN json_type(task_payload_json, '$.envelope.reply_channel.metadata.message_id')='integer'
+          THEN json_object('message_id',json_extract(task_payload_json,'$.envelope.reply_channel.metadata.message_id'))
+          ELSE '{}' END""",
+    )
     return counts
+
+
+# A completed row is still the deduplication record. A compact row has no
+# envelope. Both the report and the locked recheck use the same eligibility.
+_COMPACTABLE = """
+    state='completed' AND lease_owner IS NULL
+    AND julianday(updated_at) < julianday(:cutoff)
+    AND CASE WHEN json_valid(task_payload_json)
+             THEN json_type(task_payload_json,'$.envelope')='object' ELSE 0 END
+    AND NOT EXISTS (SELECT 1 FROM task_deliveries d WHERE d.task_id=worker_inbox.task_id)
+    AND NOT EXISTS (SELECT 1 FROM egress_outbox e
+                    WHERE e.task_id=worker_inbox.task_id AND e.publish_state!='acked')
+    AND NOT EXISTS (SELECT 1 FROM worker_inbox child
+                    WHERE child.parent_task_id=worker_inbox.task_id AND child.state!='completed')
+    AND NOT EXISTS (SELECT 1 FROM worker_inbox parent
+                    WHERE parent.task_id=worker_inbox.parent_task_id AND parent.state!='completed')
+"""
 
 
 def inspect_inbox(
@@ -245,26 +283,17 @@ def inspect_inbox(
 ) -> dict[str, dict[str, int]]:
     """Measure candidate payloads without loading message bodies into Python."""
     rows = connection.execute(
-        """
+        f"""
         SELECT CASE
-          WHEN w.state != 'completed' OR w.lease_owner IS NOT NULL
-            OR julianday(w.updated_at) IS NULL OR julianday(w.updated_at) >= julianday(?)
-            OR NOT json_valid(w.task_payload_json)
-            OR EXISTS (SELECT 1 FROM task_deliveries d WHERE d.task_id=w.task_id)
-            OR w.task_id IN (SELECT task_id FROM egress_outbox WHERE publish_state!='acked')
-            OR EXISTS (SELECT 1 FROM worker_inbox child
-                       WHERE child.parent_task_id=w.task_id AND child.state!='completed')
-            OR EXISTS (SELECT 1 FROM worker_inbox parent
-                       WHERE parent.task_id=w.parent_task_id AND parent.state!='completed')
-            THEN 'protected'
-          WHEN json_extract(w.task_payload_json,'$.envelope.source')='internal'
-            AND json_extract(w.task_payload_json,'$.envelope.reply_channel.type')='internal'
-            AND json_extract(w.task_payload_json,'$.envelope.reply_channel.target')='heartbeat'
+          WHEN ({_COMPACTABLE}) IS NOT TRUE THEN 'protected'
+          WHEN json_extract(task_payload_json,'$.envelope.source')='internal'
+            AND json_extract(task_payload_json,'$.envelope.reply_channel.type')='internal'
+            AND json_extract(task_payload_json,'$.envelope.reply_channel.target')='heartbeat'
             THEN 'heartbeat'
           ELSE 'other'
-        END AS category, count(*), sum(length(CAST(w.task_payload_json AS BLOB)))
-        FROM worker_inbox w GROUP BY category
+        END AS category, count(*), sum(length(CAST(task_payload_json AS BLOB)))
+        FROM worker_inbox GROUP BY category
     """,
-        (cutoff,),
+        {"cutoff": cutoff},
     )
     return {category: {"rows": count, "bytes": size} for category, count, size in rows}
