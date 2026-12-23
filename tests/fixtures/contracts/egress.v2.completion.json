@@ -1,0 +1,16 @@
+{
+  "schema_version": "1.0",
+  "message_type": "chatting.egress.v2",
+  "task_id": "task:email:fixture:1",
+  "envelope_id": "email:fixture:1",
+  "trace_id": "trace:fixture:email:1",
+  "event_id": "evt:task:email:fixture:1:1:completion:internal",
+  "event_kind": "completion",
+  "sequence": 1,
+  "emitted_at": "2026-05-12T09:00:06Z",
+  "message": {
+    "channel": "internal",
+    "target": "task",
+    "body": "Worker completed; task closure is internal-only."
+  }
+}
