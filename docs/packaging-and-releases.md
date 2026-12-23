@@ -1,6 +1,6 @@
 # Nix packages and releases
 
-Chatting owns its build definition and dependency hash. The release flow makes
+Chatting owns its build definition and dependency sources. The release flow makes
 tested source releases available for deployments to consume, and a separate
 workflow proposes each new release to the Lab deployment.
 
@@ -8,8 +8,8 @@ workflow proposes each new release to the Lab deployment.
 
 The flake exports these packages for `x86_64-linux` and `aarch64-linux`:
 
-- `chatting-handler`: the Go handler, with its Go dependency hash in
-  `nix/handler.nix` and the full Go test suite run during the Nix build.
+- `chatting-handler`: the Go handler, with checked-in Go dependencies and the
+  full Go test suite run during the Nix build.
   `chatting-handler --version` prints the base version and source revision,
   such as `0.1.0+ace9313`; builds outside Nix print `dev`.
 - `chatting-worker`: a wrapper with Python 3.14. The worker has no
@@ -17,7 +17,7 @@ The flake exports these packages for `x86_64-linux` and `aarch64-linux`:
   runs the installed entry point's `--help` command.
 - `chatting-platform`: the Go platform service with its React frontend embedded.
   `nix/platform.nix` builds the locked npm dependencies and reuses the handler’s
-  Go package recipe and vendor hash. Node is not a runtime dependency.
+  Go package recipe and vendored dependencies. Node is not a runtime dependency.
 - `chatting` and `default`: all three executables together.
 
 Build and check on the current system:
@@ -61,16 +61,12 @@ no separate binary assets in this source-release flow.
 
 ## Dependency changes
 
-When `go.mod` or `go.sum` changes, refresh `vendorHash` in `nix/handler.nix` in
-the same application PR. Temporarily set it to `lib.fakeHash` (or the
-standard zero SHA-256 placeholder), build `.#chatting-handler.goModules`, and
-replace the placeholder with Nix's reported actual hash. Then build/check the
-real package. Never merge a placeholder. An unchanged hash can reuse a cached
-fixed-output result, so use a placeholder to force recalculation when needed.
-
-The CI package build catches stale hashes or inconsistent vendoring before a
-release is published. Downstream updates then move the source and matching
-hash together, without deployment-side hash scraping.
+When changing Go dependencies, run `go mod vendor` in `go/handler` and commit
+the resulting vendor directory alongside `go.mod` and `go.sum`. Dependabot
+updates the vendor directory automatically for Go module updates. CI regenerates
+the directory and checks for differences, while Nix uses the committed sources
+with `vendorHash = null`. The vendored source is large, mainly due to SQLite's
+generated code for multiple platforms.
 
 Frontend dependency changes must update `platform/package-lock.json` and the
 `npmDepsHash` in `nix/platform.nix`. Calculate the latter with
