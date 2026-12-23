@@ -3,6 +3,7 @@
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from app.broker import BBMBQueueAdapter, TaskQueueMessage
 from app.broker.constants import WORK_QUEUE_PREFIX
@@ -18,7 +20,7 @@ from app.models import ReplyChannel, TaskEnvelope
 from app.state import SQLiteStateStore
 from app.worker.supervisor import request
 from tests.e2e.exec_backend import use_exec_backend
-from tests.e2e.servers import require_bbmb_server, reserve_port, wait_for_port
+from tests.e2e.servers import require_bbmb_server, reserve_port, is_port_open
 
 
 def _task(number: int, item: str, duration: float) -> TaskQueueMessage:
@@ -39,50 +41,105 @@ def _task(number: int, item: str, duration: float) -> TaskQueueMessage:
     )
 
 
+def _start_broker(binary: str, root: Path) -> tuple[subprocess.Popen, int]:
+    # BBMB requires explicit ports. Another pytest worker can claim either
+    # between reserve_port closing its socket and BBMB binding its listeners.
+    log = root / "bbmb.log"
+    for _ in range(3):
+        port, metrics = reserve_port(), reserve_port()
+        while metrics == port:
+            metrics = reserve_port()
+        with log.open("wb") as output:
+            server = subprocess.Popen(
+                [
+                    binary,
+                    f"--port={port}",
+                    f"--metrics-port={metrics}",
+                    f"--db={root}/bbmb.db",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=output,
+            )
+        try:
+            deadline = time.monotonic() + 5
+            while server.poll() is None:
+                # An unrelated listener can also answer a TCP probe.
+                if (
+                    f"TCP server listening on :{port}" in log.read_text()
+                    and is_port_open("127.0.0.1", metrics)
+                    and server.poll() is None
+                ):
+                    return server, port
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"BBMB startup timed out: {log.read_text()}")
+                time.sleep(0.05)
+            error = log.read_text()
+            if "address already in use" not in error:
+                raise RuntimeError(f"BBMB exited with {server.returncode}: {error}")
+        except BaseException:
+            server.kill()
+            server.wait()
+            raise
+    raise RuntimeError(f"BBMB could not bind after three attempts: {error}")
+
+
 class ParallelWorkerE2ETests(unittest.TestCase):
+    def test_broker_reselects_a_stolen_port(self):
+        binary = str(require_bbmb_server(self))
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as occupied:
+            occupied.bind(("127.0.0.1", 0))
+            stolen = occupied.getsockname()[1]
+            ports = iter([stolen])
+            reserve_port_original = reserve_port
+            with patch(
+                f"{__name__}.reserve_port",
+                side_effect=lambda: next(ports, None) or reserve_port_original(),
+            ):
+                server, port = _start_broker(binary, Path(tmp))
+            try:
+                self.assertNotEqual(port, stolen)
+                self.assertTrue(is_port_open("127.0.0.1", port))
+            finally:
+                server.kill()
+                server.wait()
+
+    def test_broker_reports_database_failure(self):
+        binary = str(require_bbmb_server(self))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bbmb.db").mkdir()
+            with self.assertRaisesRegex(RuntimeError, "bbmb.db"):
+                _start_broker(binary, root)
+
     def test_two_items_overlap_and_same_item_serializes(self) -> None:
         server_bin = str(require_bbmb_server(self))
         repo_root = Path(__file__).resolve().parents[2]
         fake = repo_root / "tests/e2e/parallel_fake_codex.py"
-        port, metrics_port = reserve_port(), reserve_port()
-        while metrics_port == port:
-            metrics_port = reserve_port()
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             db = root / "worker.db"
             use_exec_backend(db)
             events = root / "events.jsonl"
             config = root / "worker.json"
-            config.write_text(
-                json.dumps(
-                    {
-                        "db_path": str(db),
-                        "bbmb_address": f"127.0.0.1:{port}",
-                        "handler_egress_url": "http://127.0.0.1:1/egress",
-                        "codex_command": f"{sys.executable} {fake} {events}",
-                        "workspace_root": str(root / "workspaces"),
-                        "executor_pool_size": 2,
-                        "activity_port": 0,
-                        "poll_timeout_seconds": 1,
-                        "sleep_seconds": 0.05,
-                    }
-                ),
-                encoding="utf-8",
-            )
-            server = subprocess.Popen(
-                [
-                    server_bin,
-                    f"--port={port}",
-                    f"--metrics-port={metrics_port}",
-                    f"--db={root}/bbmb.db",
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            server, port = _start_broker(server_bin, root)
             worker = None
             try:
-                wait_for_port("127.0.0.1", port)
+                config.write_text(
+                    json.dumps(
+                        {
+                            "db_path": str(db),
+                            "bbmb_address": f"127.0.0.1:{port}",
+                            "handler_egress_url": "http://127.0.0.1:1/egress",
+                            "codex_command": f"{sys.executable} {fake} {events}",
+                            "workspace_root": str(root / "workspaces"),
+                            "executor_pool_size": 2,
+                            "activity_port": 0,
+                            "poll_timeout_seconds": 1,
+                            "sleep_seconds": 0.05,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
                 broker = BBMBQueueAdapter(address=f"127.0.0.1:{port}")
                 for task in (
                     _task(1, "item_parallel_a", 0.8),
@@ -204,8 +261,6 @@ class ParallelWorkerE2ETests(unittest.TestCase):
                         except subprocess.TimeoutExpired:
                             process.kill()
                             process.wait(timeout=5)
-                if server.stderr is not None:
-                    server.stderr.close()
                 from tests.e2e.worker_cleanup import stop_test_supervisors
 
                 stop_test_supervisors(db)
