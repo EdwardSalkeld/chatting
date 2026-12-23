@@ -112,6 +112,7 @@ func (service *Service) RegisterRoutes(mux *http.ServeMux) {
 		writer.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(writer).Encode(map[string]any{"paths": paths})
 	})
+	service.registerCandidateRoutes(mux)
 	mux.HandleFunc("/api/personal-inbox/resolve", func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodPost {
 			writer.WriteHeader(http.StatusMethodNotAllowed)

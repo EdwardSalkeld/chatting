@@ -35,7 +35,7 @@ does not shorten the lifetime of the other stores.
 | `work_items`, `work_item_routes`, `work_item_telegram_topics`, `work_item_artifacts`, `task_assignments`, `telegram_chat_registry`, `instructions_updates` | Persistent routing, topic ownership, task identity and configuration generation. |
 | `telegram_attachment_ledger` and files | Separate file cleanup uses eligibility time or maximum age with an open-task guard. Deletion markers remain. |
 | `secret_requests` and secret files | Links expire after 24 hours. Saved files need explicit removal after use. See [secrets](secrets.md). |
-| Personal inbox | `inbox_meta`, `inbox_messages`, `inbox_effects`, `inbox_digests` and `inbox_ledger_refs` live in a separate database. Effects and references prevent duplicate actions. |
+| Personal inbox | `inbox_meta`, `inbox_messages`, `inbox_effects`, `inbox_digests`, `inbox_ledger_refs` and `inbox_ledger_candidates` live in a separate database. Effects, references and candidates prevent duplicate actions. |
 
 ## Sizing and next decisions
 

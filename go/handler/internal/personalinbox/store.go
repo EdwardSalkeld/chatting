@@ -89,6 +89,7 @@ func Open(path string) (*Store, error) {
 		CREATE TABLE IF NOT EXISTS inbox_effects (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS inbox_digests (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS inbox_ledger_refs (id TEXT PRIMARY KEY, entry_id INTEGER NOT NULL);
+		CREATE TABLE IF NOT EXISTS inbox_ledger_candidates (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 		CREATE INDEX IF NOT EXISTS inbox_messages_unclassified ON inbox_messages(json_extract(data,'$.classification'),json_extract(data,'$.published'));
 		CREATE INDEX IF NOT EXISTS inbox_messages_digest ON inbox_messages(json_extract(data,'$.classification.category'),json_extract(data,'$.digest_id'),json_extract(data,'$.created'));
 		CREATE INDEX IF NOT EXISTS inbox_effects_status ON inbox_effects(json_extract(data,'$.status'));

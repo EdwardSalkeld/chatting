@@ -194,6 +194,10 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 		return nil, err
 	}
 	connectors = append(connectors, reminderConnector)
+	if personal != nil && personal.Ledger != nil {
+		connectors = append(connectors, personalinbox.CandidateConnector{Service: personal,
+			BaseURL: fmt.Sprintf("http://127.0.0.1:%d", config.EgressHTTPPort)})
+	}
 	if config.IMAPHost != "" {
 		password := os.Getenv(config.IMAPPasswordEnv)
 		if password == "" {
