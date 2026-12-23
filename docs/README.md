@@ -22,3 +22,4 @@
 
 - [0004 Separate visible egress from task completion](architecture/0004-egress-completion-semantics.md)
 - [0005 Synchronous egress transport](architecture/0005-synchronous-egress-transport.md)
+- [0006 Keep SQLite for single-host state](architecture/0006-keep-sqlite.md)
