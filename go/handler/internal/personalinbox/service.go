@@ -162,6 +162,8 @@ type Performer interface {
 }
 
 type Service struct {
+	// Ledger is nil unless an agent investigates possible duplicates.
+	Ledger         LedgerReviewer
 	Config         Config
 	Store          *Store
 	Broker         Broker
@@ -280,7 +282,7 @@ func (service *Service) Cycle(ctx context.Context) error {
 		run  func(context.Context) error
 	}{
 		{"results", service.results}, {"ingest", service.ingest}, {"publish", service.publish}, {"ledger_publish", service.publishLedger},
-		{"digest", service.digest}, {"perform", service.perform},
+		{"digest", service.digest}, {"ledger_candidates", service.advanceCandidates}, {"perform", service.perform},
 	}
 	stamp := service.Now().UTC().Format(time.RFC3339)
 	var failures []error
@@ -857,7 +859,7 @@ func (service *Service) perform(ctx context.Context) error {
 		}
 		// Failure here leaves inflight durable. Startup converts it to uncertain.
 		if effect.Kind == "ledger" && (err == nil || errors.Is(err, errLedgerRejected)) {
-			if err := service.Store.saveLedgerReceipt(ctx, effect, service.Config.LedgerTarget); err != nil {
+			if err := service.Store.saveLedgerReceipt(ctx, effect, service.Config.LedgerTarget, service.candidateTime()); err != nil {
 				return err
 			}
 			continue

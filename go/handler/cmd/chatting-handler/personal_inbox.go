@@ -70,5 +70,14 @@ func newPersonalInbox(config handlerconfig.Config, broker *bbmb.Adapter) (*perso
 		TelegramToken: telegram, TelegramBase: config.TelegramAPIBaseURL,
 		LedgerToken: ledgerToken,
 		LinearKey:   linearKey, LinearURL: "https://api.linear.app/graphql"}
+	// Without its token, possible duplicates stay in the ledger notifications.
+	if personal.LedgerAgentTokenEnv != "" {
+		if agentToken := os.Getenv(personal.LedgerAgentTokenEnv); agentToken == "" {
+			log.Printf("personal_inbox_ledger_investigation_disabled: %s is unset", personal.LedgerAgentTokenEnv)
+		} else {
+			service.Ledger = &personalinbox.LedgerClient{BaseURL: personal.LedgerURL, Token: agentToken,
+				HTTP: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+		}
+	}
 	return service, nil
 }

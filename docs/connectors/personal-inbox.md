@@ -357,8 +357,44 @@ the message. The handler links it to a prior entry only for the same merchant,
 reference, amount and currency; refunds, cancellations and failed payments
 are not order updates. It resolves the link before the first delivery attempt
 and freezes it for retries. Other same-merchant entries within seven days are
-flagged as possible duplicates in the delivery notice, not merged. Manual
-ledger corrections remain locked by the ledger.
+possible duplicates, handled as described below, and never merged by this
+match alone. Manual ledger corrections remain locked by the ledger.
+
+#### Investigating possible duplicates
+
+Set `ledger_agent_token_env` to the name of the variable holding the ledger's
+agent token (`LEDGER_AGENT_TOKEN` there) to have an agent settle possible
+duplicates. It needs a ledger whose entries have versions. When the setting or
+its variable is missing, possible duplicates are only listed in the delivery
+notice.
+
+Each pair of entries becomes one candidate, saved in the same transaction as
+the ledger receipt and never raised twice. The handler queues it as background
+work in the `ledger_telegram_target` chat's work item, so candidates are
+investigated one at a time. The task contains the candidate's ID and no mail or
+ledger content.
+
+The agent uses two routes on the loopback admin server:
+
+- `GET /api/personal-inbox/ledger-candidates?id=<id>` returns both entries as
+  they are now and the stored mail behind them. Without `id` it lists
+  unresolved candidates.
+- `POST /api/personal-inbox/ledger-candidates/decide` takes one decision:
+  `merge`, `distinct`, `correct`, `void` or `blocked`, with a reason and the
+  versions of both entries that were read.
+
+The handler holds the token and makes the change. It accepts only the
+candidate's own entries and refuses a decision based on outdated versions. The
+change is stored before it is sent and has a fixed operation ID, so an outage or
+restart finishes it without applying it twice. A correction leaves the
+candidate open for a final decision.
+
+Merges, corrections, voided entries and blockers are reported to
+`ledger_telegram_target` with ledger and email links. Distinct purchases are
+not reported. An investigation with no decision after 24 hours is queued again;
+after three attempts it is reported as a blocker, and a later decision is still
+accepted. Ledger outages do not use up attempts and appear in the
+`ledger_candidates` step health.
 
 For newly discovered mail, the handler fetches up to three PDF attachments
 (10 MiB each) into a dedicated directory under the configured shared Telegram
@@ -409,8 +445,8 @@ These routes exist only when the connector is enabled, on the existing
 - `GET /api/personal-inbox`: first 100 messages, their derived status, pending/
   uncertain effects, effect counts, last successful cycle and last cycle error.
   Pass `?after=<last message id>` to page through messages in ID order.
-  `steps` reports the last success and last error of each cycle step
-  (`results`, `ingest`, `publish`, `digest`, `perform`) separately. A mail
+  `steps` reports the last success and last error of each cycle step (such as
+  `results`, `ingest`, `publish`, `digest` and `perform`) separately. A mail
   server outage holds back `last_success` for the whole cycle, so read `steps`
   to tell a dead workflow from one that is only failing to ingest.
 - `GET /api/personal-inbox/effects`: first 100 effects, including durable
