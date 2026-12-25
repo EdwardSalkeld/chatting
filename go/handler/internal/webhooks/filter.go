@@ -112,7 +112,7 @@ type filterPayload struct {
 	Comment *textObject `json:"comment"`
 	Review  *textObject `json:"review"`
 	Changes map[string]struct {
-		From string `json:"from"`
+		From json.RawMessage `json:"from"`
 	} `json:"changes"`
 	Run     *workflow `json:"workflow_run"`
 	Release *struct {
@@ -332,13 +332,19 @@ func mention(text, login string) bool {
 
 func normalized(text string) string { return strings.Join(strings.Fields(text), " ") }
 
-func meaningfulEdit(p filterPayload, current map[string]string) bool {
+func meaningfulEdit(p filterPayload, current map[string]string) (bool, bool) {
 	for field, value := range current {
-		if change, ok := p.Changes[field]; ok && normalized(change.From) != normalized(value) {
-			return true
+		if change, ok := p.Changes[field]; ok {
+			var from string
+			if len(change.From) == 0 || json.Unmarshal(change.From, &from) != nil {
+				return false, false
+			}
+			if normalized(from) != normalized(value) {
+				return true, true
+			}
 		}
 	}
-	return false
+	return false, true
 }
 
 func actionDecision(p filterPayload, event string, s *subject) (string, string) {
@@ -364,7 +370,11 @@ func actionDecision(p filterPayload, event string, s *subject) (string, string) 
 		if len(p.Changes) == 0 {
 			return "needs_context", "missing_edit_history"
 		}
-		if meaningfulEdit(p, current) {
+		meaningful, valid := meaningfulEdit(p, current)
+		if !valid {
+			return "needs_context", "missing_edit_history"
+		}
+		if meaningful {
 			return "keep", "meaningful_edit"
 		}
 		return "drop", "cosmetic_edit"
