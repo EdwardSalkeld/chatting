@@ -144,11 +144,11 @@ func TestRemindersAPILifecycleAndIdempotency(t *testing.T) {
 func TestReminderErrorsIncludeCorrectiveUsage(t *testing.T) {
 	server, _ := newTestServer(t)
 	tests := []struct {
-		name, body string
-		wantStatus int
+		name, body, wantError string
 	}{
-		{"timezone-less", `{"run_at":"2026-08-15T14:30:00","prompt":"x"}`, http.StatusBadRequest},
-		{"unknown-field", `{"surprise":true}`, http.StatusBadRequest},
+		{"timezone-less", `{"run_at":"2026-08-15T14:30:00","prompt":"x"}`, "run_at must be RFC3339 with Z or an explicit UTC offset"},
+		{"unknown-field", `{"surprise":true}`, `malformed request body: json: unknown field "surprise"`},
+		{"trailing-object", validBody("trailing", "x") + ` {}`, "request body must contain one JSON object"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -156,17 +156,18 @@ func TestReminderErrorsIncludeCorrectiveUsage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if response.StatusCode != test.wantStatus {
+			data := readBody(t, response)
+			if response.StatusCode != http.StatusBadRequest {
 				t.Fatalf("status=%d", response.StatusCode)
 			}
 			var payload struct {
 				Error string         `json:"error"`
 				Usage map[string]any `json:"usage"`
 			}
-			if err := json.Unmarshal(readBody(t, response), &payload); err != nil {
+			if err := json.Unmarshal(data, &payload); err != nil {
 				t.Fatal(err)
 			}
-			if payload.Error == "" || payload.Usage["request_body"] == nil || payload.Usage["endpoints"] == nil {
+			if payload.Error != test.wantError || payload.Usage["request_body"] == nil || payload.Usage["endpoints"] == nil {
 				t.Fatalf("payload=%+v", payload)
 			}
 		})
