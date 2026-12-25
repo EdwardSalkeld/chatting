@@ -359,15 +359,19 @@ func TestTelegramAttachmentCleanupMarksMissingAndRejectsOutsideRoot(t *testing.T
 	if err := os.WriteFile(outsidePath, []byte("outside"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	orphanPath := filepath.Join(attachmentRoot, "orphan.jpg")
 	if _, err := store.db.ExecContext(ctx,
 		`INSERT INTO telegram_attachment_ledger (attachment_path, attachment_uri, task_id, envelope_id, created_at, eligible_after, cleanup_attempts)
-		VALUES (?, ?, 'task:telegram:outside', 'telegram:outside', '2026-05-30T12:00:00Z', '2026-05-30T12:01:00Z', 0)`,
-		outsidePath, fileURIForTest(outsidePath),
+		VALUES (?, ?, 'task:telegram:outside', 'telegram:outside', '2026-05-30T12:00:00Z', '2026-05-30T12:01:00Z', 0),
+		       (?, ?, 'task:telegram:orphan', 'telegram:orphan', '2026-05-30T12:00:00Z', NULL, 0)`,
+		outsidePath, fileURIForTest(outsidePath), orphanPath, fileURIForTest(orphanPath),
 	); err != nil {
 		t.Fatal(err)
 	}
-	if result := cleanupAttachments(t, store, attachmentRoot, "2026-05-30T12:02:00Z"); result.FailedCount != 1 {
-		t.Fatalf("cleanup result = %#v", result)
+	// The outside attachment meets both cutoffs but should be attempted once.
+	cutoff := testutil.MustTime(t, "2026-05-30T12:01:00Z")
+	if result, err := store.CleanupTelegramAttachments(ctx, attachmentRoot, cutoff, cutoff); err != nil || result.FailedCount != 1 || result.MissingCount != 1 {
+		t.Fatalf("cleanup result = %+v, %v", result, err)
 	}
 	if _, err := os.Stat(outsidePath); err != nil {
 		t.Fatalf("file outside root was touched: %v", err)
