@@ -1,15 +1,14 @@
 package reminders
 
 import (
-	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/contracts"
+	"github.com/EdwardSalkeld/chatting/go/handler/internal/httpserver"
 	sqlitestate "github.com/EdwardSalkeld/chatting/go/handler/internal/state/sqlite"
 )
 
@@ -120,7 +119,7 @@ func (service *Service) listReminders(writer http.ResponseWriter, request *http.
 		writeAPIError(writer, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(writer, http.StatusOK, map[string]any{"reminders": remindersToJSON(records)})
+	httpserver.WriteJSON(writer, http.StatusOK, map[string]any{"reminders": remindersToJSON(records)})
 }
 
 func (service *Service) createReminder(writer http.ResponseWriter, request *http.Request) {
@@ -145,7 +144,7 @@ func (service *Service) createReminder(writer http.ResponseWriter, request *http
 	if replay {
 		status = http.StatusOK
 	}
-	writeJSON(writer, status, map[string]any{"reminder": reminderToJSON(record), "idempotent_replay": replay})
+	httpserver.WriteJSON(writer, status, map[string]any{"reminder": reminderToJSON(record), "idempotent_replay": replay})
 }
 
 func (service *Service) getReminder(writer http.ResponseWriter, request *http.Request, reminderID string) {
@@ -167,7 +166,7 @@ func (service *Service) getReminder(writer http.ResponseWriter, request *http.Re
 		}
 		payload["history"] = remindersToJSON(history)
 	}
-	writeJSON(writer, http.StatusOK, payload)
+	httpserver.WriteJSON(writer, http.StatusOK, payload)
 }
 
 func (service *Service) replaceReminder(writer http.ResponseWriter, request *http.Request, reminderID string) {
@@ -198,7 +197,7 @@ func (service *Service) replaceReminder(writer http.ResponseWriter, request *htt
 		return
 	}
 	log.Printf("reminder_rescheduled reminder_id=%q revision=%d replay=%t run_at=%s", record.ReminderID, record.Revision, replay, record.RunAt.UTC().Format(time.RFC3339))
-	writeJSON(writer, http.StatusOK, map[string]any{"reminder": reminderToJSON(record), "idempotent_replay": replay})
+	httpserver.WriteJSON(writer, http.StatusOK, map[string]any{"reminder": reminderToJSON(record), "idempotent_replay": replay})
 }
 
 func (service *Service) cancelReminder(writer http.ResponseWriter, request *http.Request, reminderID string) {
@@ -229,15 +228,8 @@ func (service *Service) cancelReminder(writer http.ResponseWriter, request *http
 
 func decodeReminderInput(writer http.ResponseWriter, request *http.Request) (sqlitestate.ReminderInput, bool) {
 	var body reminderRequest
-	decoder := json.NewDecoder(request.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&body); err != nil {
-		writeAPIError(writer, http.StatusBadRequest, "malformed request body: "+err.Error())
-		return sqlitestate.ReminderInput{}, false
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		writeAPIError(writer, http.StatusBadRequest, "request body must contain one JSON object")
+	if err := httpserver.DecodeJSON(request.Body, &body); err != nil {
+		writeAPIError(writer, http.StatusBadRequest, err.Error())
 		return sqlitestate.ReminderInput{}, false
 	}
 	runAt, err := time.Parse(time.RFC3339, body.RunAt)
@@ -329,18 +321,12 @@ func reminderToJSON(record sqlitestate.ReminderRecord) reminderJSON {
 	}
 }
 
-func writeJSON(writer http.ResponseWriter, status int, payload any) {
-	writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-	writer.WriteHeader(status)
-	_ = json.NewEncoder(writer).Encode(payload)
-}
-
 func writeAPIError(writer http.ResponseWriter, status int, message string) {
 	payload := map[string]any{"error": message}
 	if status >= 400 && status < 500 {
 		payload["usage"] = apiUsage()
 	}
-	writeJSON(writer, status, payload)
+	httpserver.WriteJSON(writer, status, payload)
 }
 
 func apiUsage() map[string]any {
