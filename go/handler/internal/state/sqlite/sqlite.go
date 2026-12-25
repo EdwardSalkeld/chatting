@@ -286,6 +286,12 @@ func (store *Store) initialize(ctx context.Context) error {
 			cleanup_attempts INTEGER NOT NULL,
 			last_cleanup_error TEXT
 		)`,
+		`CREATE INDEX IF NOT EXISTS idx_telegram_attachments_pending_eligible
+			ON telegram_attachment_ledger (eligible_after)
+			WHERE deleted_at IS NULL AND eligible_after IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_telegram_attachments_pending_created
+			ON telegram_attachment_ledger (created_at)
+			WHERE deleted_at IS NULL`,
 		// Poll cursors for the removed GitHub polling connector.
 		`DROP TABLE IF EXISTS github_assignment_checkpoints`,
 		`CREATE TABLE IF NOT EXISTS schedules (
@@ -761,15 +767,16 @@ func (store *Store) CleanupTelegramAttachments(ctx context.Context, attachmentRo
 	if err != nil {
 		return TelegramAttachmentCleanupResult{}, err
 	}
+	// Match each OR branch to its partial index so SQLite can use two range
+	// searches and return an attachment that qualifies both ways only once.
 	rows, err := store.db.QueryContext(
 		ctx,
 		telegramAttachmentSelectColumns+`
 		FROM telegram_attachment_ledger
-		WHERE deleted_at IS NULL
-		  AND (
-			(eligible_after IS NOT NULL AND eligible_after <= ?)
-			OR (created_at <= ? AND NOT EXISTS (SELECT 1 FROM task_ledger WHERE task_ledger.task_id=telegram_attachment_ledger.task_id))
-		  )
+		WHERE (deleted_at IS NULL AND eligible_after IS NOT NULL AND eligible_after <= ?)
+		   OR (deleted_at IS NULL AND created_at <= ? AND NOT EXISTS (
+			SELECT 1 FROM task_ledger WHERE task_ledger.task_id = telegram_attachment_ledger.task_id
+		   ))
 		ORDER BY created_at ASC`,
 		formatTimestamp(notAfter),
 		formatTimestamp(maxAgeCutoff),
