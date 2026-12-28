@@ -6,6 +6,34 @@ from app import personal_inbox
 from app.worker.personal_inbox import prepare
 
 
+def test_delivery_notice_without_financial_details_is_not_spend(monkeypatch):
+    task = {
+        "kind": "personal_inbox.ledger_extract.v1",
+        "message_id": "delivery",
+        "work_item_id": "personal-inbox:main",
+        "mail": {
+            "from": "shop",
+            "subject": "Out for delivery: your package",
+            "date": "2026-12-28T06:32:17Z",
+            "body": "Your package is out for delivery! Order # 026-8171901-1575562. Quantity: 3.",
+            "incomplete": False,
+        },
+    }
+    monkeypatch.setattr(
+        personal_inbox,
+        "jev_triage",
+        lambda *a, **k: SimpleNamespace(injection=0.0, auth=0.0),
+    )
+    monkeypatch.setattr(
+        personal_inbox,
+        "codex_structured",
+        lambda *a, **k: pytest.fail("delivery notice reached extraction"),
+    )
+    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    assert result["relevant"] is False
+    assert result["fields"] == {}
+
+
 @pytest.mark.parametrize(
     "text,expected",
     [
