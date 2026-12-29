@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -70,6 +71,46 @@ func TestDownloadPDFUsesDiscoveredEndpointAndBoundsContent(t *testing.T) {
 	client.session.DownloadURL = "https://attacker.example/{blobId}"
 	if _, err := client.DownloadPDF(context.Background(), "blob", 100); err == nil {
 		t.Fatal("untrusted download host accepted")
+	}
+}
+
+func TestFastmailRegionalDownloadHosts(t *testing.T) {
+	for host, want := range map[string]bool{
+		"www.fastmailusercontent.com":                      true,
+		"phl-www.fastmailusercontent.com":                  true,
+		"phl-www.fastmailusercontent.com.attacker.example": false,
+		"evil.fastmailusercontent.com":                     false,
+		"-www.fastmailusercontent.com":                     false,
+		"www-fastmailusercontent.com":                      false,
+	} {
+		if got := fastmailDownloadHost.MatchString(host); got != want {
+			t.Errorf("host %q: got %v, want %v", host, got, want)
+		}
+	}
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDownloadPDFUsesRegionalFastmailHost(t *testing.T) {
+	calls := 0
+	client := &Client{
+		Token: "secret", session: &Session{APIURL: "https://api.fastmail.com/jmap/api/", DownloadURL: "https://phl-www.fastmailusercontent.com/jmap/download/{accountId}/{blobId}/{name}?type={type}", AccountID: "acct"},
+		HTTP: &http.Client{Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.URL.Hostname() != "phl-www.fastmailusercontent.com" || r.Header.Get("Authorization") != "Bearer secret" {
+				t.Error("wrong download request")
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("%PDF-1.4 test")), Header: make(http.Header)}, nil
+		})},
+	}
+	if _, err := client.DownloadPDF(context.Background(), "blob", 100); err != nil || calls != 1 {
+		t.Fatalf("download failed: %v calls=%d", err, calls)
+	}
+	client.session.DownloadURL = "https://phl-www.fastmailusercontent.com.attacker.example/{blobId}"
+	if _, err := client.DownloadPDF(context.Background(), "blob", 100); err == nil || calls != 1 {
+		t.Fatalf("untrusted download reached transport: %v calls=%d", err, calls)
 	}
 }
 

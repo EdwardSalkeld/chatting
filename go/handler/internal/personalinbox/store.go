@@ -27,12 +27,10 @@ type Message struct {
 	Classification  *Classification `json:"classification,omitempty"`
 	Created         int64           `json:"created"`
 	Published       int64           `json:"published"`
-	Attempts        int             `json:"attempts,omitempty"`
 	DigestID        string          `json:"digest_id,omitempty"`
 	LedgerEligible  bool            `json:"ledger_eligible,omitempty"`
 	LedgerPublished int64           `json:"ledger_published,omitempty"`
 	LedgerDone      bool            `json:"ledger_done,omitempty"`
-	LedgerAttempts  int             `json:"ledger_attempts,omitempty"`
 	LedgerEndpoint  string          `json:"ledger_endpoint,omitempty"`
 	Attachments     []jmap.BodyPart `json:"attachments,omitempty"`
 }
@@ -91,6 +89,7 @@ func Open(path string) (*Store, error) {
 		CREATE TABLE IF NOT EXISTS inbox_effects (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS inbox_digests (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 		CREATE TABLE IF NOT EXISTS inbox_ledger_refs (id TEXT PRIMARY KEY, entry_id INTEGER NOT NULL);
+		CREATE TABLE IF NOT EXISTS inbox_ledger_candidates (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 		CREATE INDEX IF NOT EXISTS inbox_messages_unclassified ON inbox_messages(json_extract(data,'$.classification'),json_extract(data,'$.published'));
 		CREATE INDEX IF NOT EXISTS inbox_messages_digest ON inbox_messages(json_extract(data,'$.classification.category'),json_extract(data,'$.digest_id'),json_extract(data,'$.created'));
 		CREATE INDEX IF NOT EXISTS inbox_effects_status ON inbox_effects(json_extract(data,'$.status'));
@@ -151,12 +150,12 @@ func (store *Store) countDeadLetter(ctx context.Context) error {
 }
 
 // awaiting reports mail still waiting for a classification: how much, how long
-// the oldest has waited, and how many have been asked for more than once.
+// the oldest has waited, and how many have exceeded the expected wait.
 func (store *Store) awaiting(ctx context.Context, now int64) (count int, oldest int64, stuck int, err error) {
 	row := store.db.QueryRowContext(ctx, `SELECT count(*),
 		COALESCE(MIN(json_extract(data,'$.created')),0),
-		COALESCE(SUM(CASE WHEN COALESCE(json_extract(data,'$.attempts'),0) > ? THEN 1 ELSE 0 END),0)
-		FROM inbox_messages WHERE json_extract(data,'$.classification') IS NULL`, StuckAttempts)
+		COALESCE(SUM(CASE WHEN json_extract(data,'$.published') BETWEEN 1 AND ? THEN 1 ELSE 0 END),0)
+		FROM inbox_messages WHERE json_extract(data,'$.classification') IS NULL`, now-StuckSeconds)
 	var created int64
 	if err = row.Scan(&count, &created, &stuck); err != nil {
 		return 0, 0, 0, err
@@ -253,8 +252,18 @@ func (store *Store) recent(ctx context.Context, limit int) ([]Message, error) {
 	return result, rows.Err()
 }
 
+// effects returns one page of at most 100 effects. Callers that must consider
+// every match use allEffects instead.
 func (store *Store) effects(ctx context.Context, predicate string, args ...any) ([]Effect, error) {
-	rows, err := store.db.QueryContext(ctx, "SELECT data FROM inbox_effects WHERE "+predicate+" ORDER BY id LIMIT 100", args...)
+	return store.queryEffects(ctx, predicate+" ORDER BY id LIMIT 100", args...)
+}
+
+func (store *Store) allEffects(ctx context.Context, predicate string, args ...any) ([]Effect, error) {
+	return store.queryEffects(ctx, predicate+" ORDER BY id", args...)
+}
+
+func (store *Store) queryEffects(ctx context.Context, clause string, args ...any) ([]Effect, error) {
+	rows, err := store.db.QueryContext(ctx, "SELECT data FROM inbox_effects WHERE "+clause, args...)
 	if err != nil {
 		return nil, err
 	}

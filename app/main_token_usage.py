@@ -7,7 +7,7 @@ import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
-from app.state import token_usage
+from app.state import token_usage, transcripts
 from app.timefmt import format_utc
 
 
@@ -23,35 +23,58 @@ def backfill(connection: sqlite3.Connection, *, since: str) -> int:
     high_water = connection.execute(
         "SELECT COALESCE(max(activity_id), 0) FROM worker_activity_events"
     ).fetchone()[0]
+    db = transcripts.database_path(connection)
     after_id = 0
     inserted = 0
     while True:
+        # Finish the read snapshot before reserving the writer. A live commit
+        # during parsing cannot invalidate a later, independent transaction.
+        rows = connection.execute(
+            """SELECT * FROM worker_activity_events
+               WHERE activity_id > ? AND activity_id <= ? AND occurred_at >= ?
+               AND phase IN ('executor_started', 'executor_stdout', 'task_finished',
+                             'personal_model_usage')
+               ORDER BY activity_id LIMIT 500""",
+            (after_id, high_water, since),
+        ).fetchall()
+        if not rows:
+            break
+        after_id = rows[-1]["activity_id"]
+        prepared = []
+        for event in rows:
+            detail = transcripts.read(db, event)
+            usage = token_usage.prepare(
+                event["phase"], detail if isinstance(detail, dict) else {}
+            )
+            if usage is not None:
+                prepared.append((event, usage))
+        if not prepared:
+            continue
         with connection:
-            # Reserve the writer before reading. Upgrading an older WAL read
-            # snapshot after a live worker commit fails immediately with BUSY.
             connection.execute("BEGIN IMMEDIATE")
-            rows = connection.execute(
-                """SELECT * FROM worker_activity_events
-                   WHERE activity_id > ? AND activity_id <= ? AND occurred_at >= ?
-                   AND phase IN ('executor_started', 'executor_stdout', 'task_finished',
-                                 'personal_model_usage')
-                   ORDER BY activity_id LIMIT 500""",
-                (after_id, high_water, since),
-            ).fetchall()
-            if not rows:
-                break
+            # Activity is append-only and IDs are never reused. Maintenance
+            # may have expired rows since the scan.
+            ids = [event["activity_id"] for event, _ in prepared]
+            placeholders = ",".join("?" for _ in ids)
+            retained = {
+                row[0]
+                for row in connection.execute(
+                    f"SELECT activity_id FROM worker_activity_events WHERE activity_id IN ({placeholders})",
+                    ids,
+                )
+            }
             before = connection.execute(
                 "SELECT count(*) FROM model_token_usage"
             ).fetchone()[0]
-            for event in rows:
-                token_usage.project(connection, event)
+            for event, usage in prepared:
+                if event["activity_id"] in retained:
+                    token_usage.project(connection, event, usage)
             inserted += (
                 connection.execute("SELECT count(*) FROM model_token_usage").fetchone()[
                     0
                 ]
                 - before
             )
-        after_id = rows[-1]["activity_id"]
     connection.execute("DROP TABLE temp.model_usage_context")
     return inserted
 

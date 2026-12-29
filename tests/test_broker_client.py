@@ -17,12 +17,13 @@ class QueueEmptyError(RuntimeError):
 class _FakePickupResult:
     guid: str
     content: str
+    receipt: str = "receipt-1"
 
 
 class _FakeBBMBClient:
     def __init__(self, _address: str):
         self.queues: dict[str, list[_FakePickupResult]] = {}
-        self.deleted: list[tuple[str, str]] = []
+        self.deleted: list[tuple[str, str, str]] = []
 
     def __enter__(self):
         return self
@@ -50,8 +51,8 @@ class _FakeBBMBClient:
             raise QueueEmptyError("empty")
         return queue.pop(0)
 
-    def delete_message(self, queue_name: str, guid: str) -> None:
-        self.deleted.append((queue_name, guid))
+    def acknowledge(self, queue_name: str, guid: str, receipt: str) -> None:
+        self.deleted.append((queue_name, guid, receipt))
 
 
 class BBMBQueueAdapterTests(unittest.TestCase):
@@ -71,8 +72,10 @@ class BBMBQueueAdapterTests(unittest.TestCase):
         self.assertEqual(picked.guid, "guid-1")
         self.assertEqual(picked.payload, {"hello": "world"})
 
-        adapter.ack("chatting.tasks.v1", picked.guid)
-        self.assertEqual(shared_client.deleted, [("chatting.tasks.v1", "guid-1")])
+        adapter.ack("chatting.tasks.v1", picked.guid, picked.receipt)
+        self.assertEqual(
+            shared_client.deleted, [("chatting.tasks.v1", "guid-1", "receipt-1")]
+        )
 
     def test_pickup_empty_returns_none(self) -> None:
         shared_client = _FakeBBMBClient("ignored")
@@ -112,9 +115,10 @@ class BBMBQueueAdapterTests(unittest.TestCase):
             self.assertEqual(
                 (
                     caught.exception.guid,
+                    caught.exception.receipt,
                     caught.exception.content,
                     caught.exception.reason,
                 ),
-                ("guid-1", content, reason),
+                ("guid-1", "receipt-1", content, reason),
             )
             self.assertNotIn("secret", str(caught.exception))

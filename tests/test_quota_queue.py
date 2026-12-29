@@ -39,23 +39,15 @@ class QuotaQueueTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.store = SQLiteStateStore(str(Path(self.tmp.name) / "worker.db"))
 
-    def test_recovery_discards_legacy_interruption_and_releases_next_task(self):
+    def test_recovery_preserves_interruption_for_review(self):
         first, second = _telegram_task(81), _telegram_task(82)
         self.store.stage_inbox_task(first)
         self.store.stage_inbox_task(second)
         self.store.claim_next_inbox_task()
         self.store.park_codex_quota_task(first.task_id)
         self.store.recover_inbox_tasks()
-        self.assertEqual(
-            self.store.get_inbox_task(task_id=first.task_id).state, "completed"
-        )
-        self.assertEqual(self.store.interrupted_quota_tasks(), [])
-        self.assertTrue(
-            any(
-                e["phase"] == "quota_discarded"
-                for e in self.store.list_recent_worker_activity(limit=100)
-            )
-        )
+        self.assertEqual(self.store.interrupted_quota_tasks(), [first.task_id])
+        self.assertTrue(self.store.discard_interrupted_quota_task(first.task_id))
         self.store.record_codex_quota(
             {"ordinary_usage_allowed": True, "windows": []}, 10**12
         )
@@ -82,7 +74,7 @@ class QuotaQueueTests(unittest.TestCase):
             self.store.claim_next_inbox_task().task_message.task_id, first.task_id
         )
 
-    def test_quota_failure_before_tools_is_discarded_without_egress(self):
+    def test_quota_failure_before_tools_resumes_without_egress(self):
         task = _telegram_task(1)
         self.store.stage_inbox_task(task)
         claim = self.store.claim_next_inbox_task()
@@ -101,7 +93,7 @@ class QuotaQueueTests(unittest.TestCase):
             handler_egress_url="http://invalid/egress",
         )
         self.assertEqual(
-            self.store.get_inbox_task(task_id=task.task_id).state, "completed"
+            self.store.get_inbox_task(task_id=task.task_id).state, "pending"
         )
         self.assertEqual(self.store.codex_quota_retry_count(task.task_id), 0)
         self.assertEqual(self.store.list_replayable_egress_outbox_events(), [])
@@ -112,7 +104,14 @@ class QuotaQueueTests(unittest.TestCase):
         )
         self.assertEqual(self.store.interrupted_quota_tasks(), [])
 
-    def test_partial_attempt_is_discarded_and_later_work_runs(self):
+        self.store.record_codex_quota(
+            {"ordinary_usage_allowed": True, "windows": []}, 10**12
+        )
+        self.assertEqual(
+            self.store.claim_next_inbox_task().task_message.task_id, task.task_id
+        )
+
+    def test_partial_attempt_requires_review_before_later_work_runs(self):
         task, later = _telegram_task(1), _telegram_task(2)
         self.store.stage_inbox_task(task)
         self.store.stage_inbox_task(later)
@@ -131,15 +130,12 @@ class QuotaQueueTests(unittest.TestCase):
             activity_monitor=WorkerActivityMonitor(store=self.store),
             handler_egress_url="http://invalid/egress",
         )
-        self.assertEqual(
-            self.store.get_inbox_task(task_id=task.task_id).state, "completed"
-        )
-        self.assertEqual(self.store.interrupted_quota_tasks(), [])
-        events = self.store.list_recent_worker_activity(limit=100)
-        self.assertTrue(any(event["phase"] == "quota_discarded" for event in events))
+        self.assertEqual(self.store.interrupted_quota_tasks(), [task.task_id])
         self.store.record_codex_quota(
             {"ordinary_usage_allowed": True, "windows": []}, 10**12
         )
+        self.assertIsNone(self.store.claim_next_inbox_task())
+        self.assertTrue(self.store.discard_interrupted_quota_task(task.task_id))
         self.assertEqual(
             self.store.claim_next_inbox_task().task_message.task_id, later.task_id
         )

@@ -171,12 +171,14 @@ class WorkerActivityMonitor:
         task_message: TaskQueueMessage,
         stream: str,
         content: str,
+        run_id: str | None = None,
     ) -> None:
         envelope = task_message.envelope
         self._append(
             phase=f"executor_{stream}",
             summary=f"executor {stream}",
             task_id=task_message.task_id,
+            run_id=run_id,
             envelope_id=envelope.id,
             source=envelope.source,
             is_internal=envelope.source == "internal",

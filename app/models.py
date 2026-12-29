@@ -125,6 +125,12 @@ class ReplyChannel:
         _validate_required_string(self.target, field_name="target")
         _validate_metadata_dict(self.metadata, field_name="metadata")
 
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {"type": self.type, "target": self.target}
+        if self.metadata:
+            payload["metadata"] = self.metadata
+        return payload
+
 
 @dataclass(frozen=True)
 class PromptContext:
@@ -200,12 +206,6 @@ class TaskEnvelope:
             raise ValueError("received_at must be timezone-aware")
 
     def to_dict(self) -> dict[str, Any]:
-        reply_channel: dict[str, Any] = {
-            "type": self.reply_channel.type,
-            "target": self.reply_channel.target,
-        }
-        if self.reply_channel.metadata:
-            reply_channel["metadata"] = self.reply_channel.metadata
         payload: dict[str, Any] = {
             "schema_version": self.schema_version,
             "id": self.id,
@@ -217,19 +217,14 @@ class TaskEnvelope:
                 {"uri": item.uri, "name": item.name} for item in self.attachments
             ],
             "context_refs": self.context_refs,
-            "reply_channel": reply_channel,
+            "reply_channel": self.reply_channel.to_dict(),
             "dedupe_key": self.dedupe_key,
         }
         if self.prompt_context.has_content():
             payload["prompt_context"] = self.prompt_context.to_dict()
         if self.conversation_channels:
             payload["conversation_channels"] = [
-                {
-                    "type": channel.type,
-                    "target": channel.target,
-                    "metadata": channel.metadata,
-                }
-                for channel in self.conversation_channels
+                channel.to_dict() for channel in self.conversation_channels
             ]
         return payload
 

@@ -21,6 +21,8 @@ class ContractFixtureTests(unittest.TestCase):
             ("task.v1.json", TaskQueueMessage),
             ("egress.v2.sequenced.json", EgressQueueMessage),
             ("egress.v2.incremental.json", EgressQueueMessage),
+            ("egress.v2.completion.json", EgressQueueMessage),
+            ("egress.v2.reaction.json", EgressQueueMessage),
         ):
             with self.subTest(fixture=name):
                 payload = load_fixture(name)

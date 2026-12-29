@@ -141,12 +141,12 @@ def main() -> int:
                 "handler unavailable; creation outcome may be unknown; rerun ensure to check existing state"
             )
         return 0
-    inbox_task = store.get_inbox_task(task_id=args.task_id)
+    conversation_id = store.inbox_conversation_id(args.task_id)
     if args.command == "executor" and args.mode != "show":
-        if inbox_task is None:
+        if conversation_id is None:
             parser.error("task has no conversation")
         store.set_conversation_executor(
-            conversation_id=inbox_task.conversation_id, backend=args.mode
+            conversation_id=conversation_id, backend=args.mode
         )
     if args.command == "explicit-finish" and args.mode != "show":
         store.set_work_explicit_finish(
@@ -175,11 +175,11 @@ def main() -> int:
             {
                 "work_item_id": assignment.work_item_id,
                 "reason": assignment.reason,
-                "conversation_id": inbox_task.conversation_id if inbox_task else None,
+                "conversation_id": conversation_id,
                 "executor": store.get_conversation_executor(
-                    conversation_id=inbox_task.conversation_id
+                    conversation_id=conversation_id
                 )
-                if inbox_task
+                if conversation_id
                 else "exec",
                 "explicit_finish": store.get_work_explicit_finish(
                     work_item_id=assignment.work_item_id

@@ -7,7 +7,9 @@ Local development and CI use Python 3.14.x (`.python-version` and
 The worker has no third-party runtime dependencies; `uv.lock` pins the
 development and CI environment. The Go handler is compiled separately
 from `go/handler`. Run a compatible handler and worker together with a BBMB
-broker and configuration files supplied to each process.
+broker that supports delivery receipts (CI uses v15) and configuration files
+supplied to each process. Upgrade the broker before starting these clients.
+There is no fallback to GUID-only deletion.
 
 Set `db_path` to persistent storage in production. If omitted, the worker uses
 `chatting-worker-state.db` in the system temporary directory; executor helper
@@ -68,20 +70,31 @@ poll failures leave the last observation in place, so alerts must check its
 age. The credit balance is not a proxy for whether plan usage is available.
 
 When Codex reports ordinary usage unavailable, the worker keeps incoming work
-in its durable inbox and pauses model-task claims. Internal heartbeats and
+in BBMB and pauses model-task pickup. Internal heartbeats and
 already-delivered closing work continue. A later successful quota read that
 reports usage allowed resumes claims; a stale or failed read does not clear the
 gate. A Codex `usageLimitExceeded` failure also closes the gate immediately.
 
-A turn interrupted by quota is discarded and recorded in worker activity. Its
-work item remains available for a later message. Incoming tasks stay queued
-until quota is available. Existing interrupted tasks are discarded on worker
-recovery, and their attached follow-ups are released.
+A single failed launch with a structured quota error before tools or visible
+replies can resume automatically. Ambiguous attempts, abandoned broker turns
+and turns with possible side effects wait for operator review. Later turns
+on that work item wait too. Live supervisors retain their claims across a
+manager restart. Delivered bundles finish closing without another model call.
+
+List reviews with `GET /api/quota-interrupted` on the worker activity server.
+Check the transcript, egress and actual remote state, then POST to
+`/api/quota-interrupted/<URL-encoded-task-id>/resume` or `/discard`.
+Discard queues internal completion. Resume allows a new attempt when quota
+and a delivery are available. A stale or still-owned action returns 409.
 
 #### Speculative quota work
 
 Speculative work is disabled unless `speculative_work.enabled` is true in the
 worker config. Configure an explicit list of local repository paths and jobs:
+
+The worker posts reminders to `handler_api_url` (default
+`http://127.0.0.1:9464`), the handler's metrics and management listener. Set
+this separately from `handler_egress_url` if that listener uses another address.
 
 ```json
 {
@@ -99,9 +112,17 @@ worker config. Configure an explicit list of local repository paths and jobs:
 ```
 
 The worker starts one at a time only while idle, if a successful quota reading
-less than three minutes old shows ordinary usage allowed, the seven-day reset is
-less than six hours away, and over 10% remains. It checks again when claiming
-the task and waits for a new reading after completion. Normal pending work is
+less than three minutes old shows ordinary usage allowed and the seven-day reset
+is in the future. It starts work when the weekly quota remaining is greater
+than the percentage of the week remaining plus 10 percentage points. For
+example, halfway through the week the target is 60% remaining. In the final
+six hours it instead starts when more than 10% remains, as before. At a full
+quota, this allows the first run after 10% of the week has elapsed. It checks
+again when claiming the task and waits for a new reading after completion.
+When a completely unused allowance reports a moving reset estimate, pacing
+uses the earlier of that estimate and seven days after the first observed
+unused reading; once usage is reported, it returns to the provider's reset
+time. This observed clock survives worker restarts. Normal pending work is
 claimed first; already running work is not preempted. A task can finish below
 the reserve because the limit is checked between tasks. Missing or stale quota
 information pauses new starts. Recent job/repository pairs rotate before
@@ -156,10 +177,16 @@ acknowledges it.
 
 Supervisors live in `<absolute db_path>.supervisors`, which must be a
 private, persistent directory owned by the worker user, and short enough for
-Unix socket paths. Slot N uses `supervisor-N.sock`, a slot lock, a config
-snapshot and a log there. The manager discovers existing slots before
+Unix socket paths. Slot N uses `supervisor-N.sock`, a slot lock and a config
+snapshot there. The manager discovers existing slots before
 recovering abandoned inbox claims, and never reclaims work owned by a live
 supervisor.
+
+Supervisors inherit worker stdout and stderr. Their log lines include `slot=N`
+in the worker service journal. When launching manually, keep the output streams
+available across manager restarts. A pipe reader waiting for EOF can otherwise
+wait for surviving supervisors. Existing per-slot logs from older versions
+are left untouched.
 
 Changing the pool size drains surplus slots. Config, environment or runtime
 changes take effect by replacing idle supervisors; busy ones finish their

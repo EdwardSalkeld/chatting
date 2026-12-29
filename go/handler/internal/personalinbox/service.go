@@ -34,16 +34,14 @@ const (
 	// much of its body to the single batch call that writes the round-up.
 	DigestMaxItems  = 60
 	DigestBodyChars = 2000
-	// A message republished this many times without an answer is not slow, it
-	// is stuck, and the cycle says so rather than retrying in silence.
-	StuckAttempts = 2
+	StuckSeconds    = 1200
 )
 
 type Broker interface {
 	EnsureQueue(context.Context, string) error
 	PublishJSON(context.Context, string, map[string]any) (string, error)
 	PickupJSON(context.Context, string, int, int) (*bbmb.PickedMessage, error)
-	Ack(context.Context, string, string) error
+	Ack(context.Context, string, string, string) error
 }
 
 // Mailbox is the JMAP surface this workflow needs. Nothing here can send mail,
@@ -164,6 +162,8 @@ type Performer interface {
 }
 
 type Service struct {
+	// Ledger is nil unless an agent investigates possible duplicates.
+	Ledger         LedgerReviewer
 	Config         Config
 	Store          *Store
 	Broker         Broker
@@ -282,7 +282,7 @@ func (service *Service) Cycle(ctx context.Context) error {
 		run  func(context.Context) error
 	}{
 		{"results", service.results}, {"ingest", service.ingest}, {"publish", service.publish}, {"ledger_publish", service.publishLedger},
-		{"digest", service.digest}, {"perform", service.perform},
+		{"digest", service.digest}, {"ledger_candidates", service.advanceCandidates}, {"perform", service.perform},
 	}
 	stamp := service.Now().UTC().Format(time.RFC3339)
 	var failures []error
@@ -395,7 +395,7 @@ func (service *Service) baseline(ctx context.Context, inbox string) error {
 }
 
 func (service *Service) publish(ctx context.Context) error {
-	messages, err := service.Store.messages(ctx, "json_extract(data,'$.classification') IS NULL AND json_extract(data,'$.published') <= ?", service.Now().Unix()-600)
+	messages, err := service.Store.messages(ctx, "json_extract(data,'$.classification') IS NULL AND json_extract(data,'$.published') = 0")
 	if err != nil {
 		return err
 	}
@@ -406,20 +406,16 @@ func (service *Service) publish(ctx context.Context) error {
 			return errors.New("personal inbox task publish failed")
 		}
 		message.Published = service.Now().Unix()
-		message.Attempts++
 		if err := service.Store.saveMessage(ctx, message, nil); err != nil {
 			return err
 		}
 	}
-	// Read from stored state rather than from what this pass happened to
-	// republish, so the signal stays up between windows instead of blinking
-	// green until the next one comes round.
 	_, _, stuck, err := service.Store.awaiting(ctx, service.Now().Unix())
 	if err != nil {
 		return err
 	}
 	if stuck > 0 {
-		return fmt.Errorf("%d personal inbox messages have no classification after %d attempts", stuck, StuckAttempts)
+		return fmt.Errorf("%d personal inbox messages have no classification after %d seconds", stuck, StuckSeconds)
 	}
 	return nil
 }
@@ -460,7 +456,7 @@ func (service *Service) results(ctx context.Context) error {
 				return err
 			}
 		}
-		if err := service.Broker.Ack(ctx, ResultsQueue, picked.GUID); err != nil {
+		if err := service.Broker.Ack(ctx, ResultsQueue, picked.GUID, picked.Receipt); err != nil {
 			return err
 		}
 	}
@@ -725,7 +721,7 @@ func (service *Service) openDigest(ctx context.Context) error {
 }
 
 func (service *Service) publishDigests(ctx context.Context) error {
-	digests, err := service.Store.digests(ctx, "json_extract(data,'$.lines') IS NULL AND json_extract(data,'$.published') <= ?", service.Now().Unix()-600)
+	digests, err := service.Store.digests(ctx, "json_extract(data,'$.lines') IS NULL AND json_extract(data,'$.published') = 0")
 	if err != nil {
 		return err
 	}
@@ -863,7 +859,7 @@ func (service *Service) perform(ctx context.Context) error {
 		}
 		// Failure here leaves inflight durable. Startup converts it to uncertain.
 		if effect.Kind == "ledger" && (err == nil || errors.Is(err, errLedgerRejected)) {
-			if err := service.Store.saveLedgerReceipt(ctx, effect, service.Config.LedgerTarget); err != nil {
+			if err := service.Store.saveLedgerReceipt(ctx, effect, service.Config.LedgerTarget, service.candidateTime()); err != nil {
 				return err
 			}
 			continue

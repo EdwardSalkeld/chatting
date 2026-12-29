@@ -73,6 +73,46 @@ func (service *Service) RegisterRoutes(mux *http.ServeMux) {
 		writer.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(writer).Encode(effects)
 	})
+	// Agents investigating a ledger failure need the source document, but do not
+	// need the mailbox credential. Only stage PDFs already associated with a
+	// known ledger-eligible inbox message; never accept a caller-supplied blob ID.
+	mux.HandleFunc("/api/personal-inbox/ledger-attachments", func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method != http.MethodPost {
+			writer.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var input struct {
+			MessageID string `json:"message_id"`
+		}
+		raw, err := io.ReadAll(io.LimitReader(request.Body, 4097))
+		if err != nil || len(raw) > 4096 || strictJSON(raw, &input) != nil || strings.TrimSpace(input.MessageID) == "" {
+			http.Error(writer, "message_id required", http.StatusBadRequest)
+			return
+		}
+		service.mu.Lock()
+		defer service.mu.Unlock()
+		messages, err := service.Store.messages(request.Context(), "id=?", input.MessageID)
+		if err != nil {
+			http.Error(writer, "storage unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if len(messages) != 1 || !messages[0].LedgerEligible {
+			http.Error(writer, "ledger message unavailable", http.StatusNotFound)
+			return
+		}
+		paths, unavailable, reason, err := service.ledgerPDFsDetailed(request.Context(), messages[0])
+		if err != nil {
+			http.Error(writer, "PDF staging unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if unavailable {
+			http.Error(writer, "PDF staging unavailable: "+reason, http.StatusServiceUnavailable)
+			return
+		}
+		writer.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(writer).Encode(map[string]any{"paths": paths})
+	})
+	service.registerCandidateRoutes(mux)
 	mux.HandleFunc("/api/personal-inbox/resolve", func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodPost {
 			writer.WriteHeader(http.StatusMethodNotAllowed)

@@ -1,4 +1,5 @@
 from dataclasses import replace
+import fcntl
 import json
 from pathlib import Path
 import os
@@ -16,9 +17,10 @@ from app.models import ExecutionResult
 from app.state import SQLiteStateStore
 from app.worker.activity import WorkerActivityMonitor
 from app.worker.executor.app_server import AppServerExecutor
-from app.worker.executor.app_server_session import Session
+from app.worker.executor.app_server_session import Session, compact_journals
 from app.worker.executor.codex import CodexExecutor
 from app.worker.executor.conversation import ConversationExecutor
+from app.worker.maintenance import run_maintenance
 from app.worker.runtime import process_task_message
 from tests.test_worker_inbox import _telegram_task
 
@@ -306,6 +308,97 @@ class AppServerExecutorTests(unittest.TestCase):
         self.assertEqual(changed.execute(task.envelope).errors, [])
         self.assertEqual(len(self.calls("turn/start")), 2)
         self.assertEqual(len(self.calls("thread/resume")), 1)
+
+    def test_settled_journal_loses_output_but_never_reexecutes(self):
+        task = _telegram_task(1)
+        self.store.stage_inbox_task(task)
+        root = Path(self.store.db_path + ".sessions")
+        executor = replace(self.executor, session_root=str(root))
+        result = executor.execute(task.envelope)
+        self.assertTrue(result.stdout)
+        journal = next(root.glob("*/request-*.json"))
+        self.assertEqual(json.loads(journal.read_text())["task_id"], task.task_id)
+
+        def cleanup():
+            return run_maintenance(self.store.db_path, '{"retention_days":14}')[
+                "journal_outputs"
+            ]
+
+        self.assertEqual(cleanup(), 0)
+        self.store.finish_inbox_task(parent_task_id=task.task_id)
+        self.assertEqual(cleanup(), 0)
+        with sqlite3.connect(self.store.db_path) as db:
+            db.execute("UPDATE worker_inbox SET updated_at='2000-01-01'")
+        deadline = time.monotonic() + 5
+        while (journal.parent / "rpc.sock").exists() and time.monotonic() < deadline:
+            time.sleep(0.025)
+        self.assertEqual(cleanup(), 0)  # The journal itself is still recent.
+        os.utime(journal, (1, 1))
+        self.assertEqual(cleanup(), 1)
+        self.assertEqual(cleanup(), 0)
+        saved = json.loads(journal.read_text())["result"]
+        self.assertNotIn("stdout", saved)
+        self.assertNotIn("stderr", saved)
+        self.assertEqual(
+            executor.execute(task.envelope), replace(result, stdout=None, stderr=None)
+        )
+        self.assertEqual(len(self.calls("turn/start")), 1)
+
+    def test_cleanup_skips_busy_uncertain_legacy_and_unsettled_journals(self):
+        directory = self.root / "private" / "session"
+        directory.mkdir(parents=True, mode=0o700)
+        (directory / "startup.lock").touch()
+        owner = directory / "owner.lock"
+        owner.touch()
+        outcome = {
+            "errors": ["failed"],
+            "escalation_reason": "retry",
+            "stderr": "large",
+        }
+        cases = {
+            "done": {"task_id": "done", "result": outcome},
+            "active": {"task_id": "active", "result": outcome},
+            "missing": {"task_id": "missing", "result": outcome},
+            "legacy": {"result": outcome},
+            "submitted": {"task_id": "done", "state": "submitted"},
+        }
+        for name, record in cases.items():
+            file = directory / f"request-{name}.json"
+            file.write_text(json.dumps(record))
+            os.utime(file, (1, 1))
+        broken = directory / "request-broken.json"
+        broken.write_text("{")
+        os.utime(broken, (1, 1))
+        with sqlite3.connect(self.store.db_path) as db:
+            db.executemany(
+                """INSERT INTO worker_inbox(task_id,conversation_id,state,task_payload_json,staged_at,updated_at)
+                VALUES (?,'conv',?,'{}','2000-01-01','2000-01-01')""",
+                [("done", "completed"), ("active", "active")],
+            )
+            db.commit()
+
+            def clean():
+                return compact_journals(db, directory.parent, cutoff=2)
+
+            with owner.open() as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                self.assertEqual(clean(), 0)
+            pending = directory / "pending.json"
+            pending.write_text("{}")
+            self.assertEqual(clean(), 0)
+            pending.unlink()
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(clean(), 1)
+        self.assertEqual(broken.read_text(), "{")
+        cases["done"] = {
+            "result": ExecutionResult(
+                errors=["failed"], escalation_reason="retry"
+            ).to_dict()
+        }
+        for name, record in cases.items():
+            self.assertEqual(
+                json.loads((directory / f"request-{name}.json").read_text()), record
+            )
 
     def test_crash_journal_blocks_other_requests_without_starting_app_server(self):
         directory = self.root / "journal"

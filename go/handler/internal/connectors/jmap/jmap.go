@@ -283,6 +283,17 @@ func (client *Client) Session(ctx context.Context) (Session, error) {
 	return session, nil
 }
 
+// AttachmentStatusError carries only an HTTP status, never the download URL or credentials.
+type AttachmentStatusError struct{ Status int }
+
+func (err *AttachmentStatusError) Error() string { return "attachment download rejected" }
+
+var fastmailDownloadHost = regexp.MustCompile(`^(?:www|[a-z0-9]{2,12}-www)\.fastmailusercontent\.com$`)
+
+type DownloadEndpointError struct{ Reason string }
+
+func (err *DownloadEndpointError) Error() string { return "invalid JMAP download endpoint" }
+
 // DownloadPDF fetches a bounded attachment using the server's JMAP download
 // template. The download host must match the API host or Fastmail's
 // documented attachment host.
@@ -300,8 +311,17 @@ func (client *Client) DownloadPDF(ctx context.Context, blobID string, limit int6
 	}
 	apiURL, e1 := url.Parse(session.APIURL)
 	downloadURL, e2 := url.Parse(target)
-	if e1 != nil || e2 != nil || downloadURL.Scheme != "https" || (downloadURL.Hostname() != apiURL.Hostname() && downloadURL.Hostname() != "www.fastmailusercontent.com") || downloadURL.User != nil || strings.ContainsAny(target, "{}") {
-		return nil, errors.New("invalid JMAP download endpoint")
+	switch {
+	case session.DownloadURL == "":
+		return nil, &DownloadEndpointError{Reason: "missing_download_url"}
+	case e1 != nil || e2 != nil:
+		return nil, &DownloadEndpointError{Reason: "malformed_download_url"}
+	case downloadURL.Scheme != "https" || downloadURL.User != nil:
+		return nil, &DownloadEndpointError{Reason: "unsafe_download_url"}
+	case strings.ContainsAny(target, "{}"):
+		return nil, &DownloadEndpointError{Reason: "unknown_download_template"}
+	case downloadURL.Hostname() != apiURL.Hostname() && !fastmailDownloadHost.MatchString(strings.ToLower(downloadURL.Hostname())):
+		return nil, &DownloadEndpointError{Reason: "untrusted_download_host"}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -317,7 +337,7 @@ func (client *Client) DownloadPDF(ctx context.Context, blobID string, limit int6
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, errors.New("attachment download rejected")
+		return nil, &AttachmentStatusError{Status: response.StatusCode}
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
 	if err != nil || int64(len(data)) > limit || !bytes.HasPrefix(data, []byte("%PDF-")) {

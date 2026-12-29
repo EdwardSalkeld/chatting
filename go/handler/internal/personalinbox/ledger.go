@@ -79,7 +79,7 @@ func (service *Service) publishLedger(ctx context.Context) error {
 	if _, _, err := service.ledgerPDFs(ctx, Message{}); err != nil {
 		return fmt.Errorf("ledger attachment cleanup failed")
 	}
-	messages, err := service.Store.messages(ctx, "json_extract(data,'$.ledger_eligible')=1 AND COALESCE(json_extract(data,'$.ledger_done'),0)=0 AND COALESCE(json_extract(data,'$.ledger_published'),0)<=?", service.Now().Unix()-600)
+	messages, err := service.Store.messages(ctx, "json_extract(data,'$.ledger_eligible')=1 AND COALESCE(json_extract(data,'$.ledger_done'),0)=0 AND COALESCE(json_extract(data,'$.ledger_published'),0)=0")
 	if err != nil {
 		return err
 	}
@@ -99,13 +99,12 @@ func (service *Service) publishLedger(ctx context.Context) error {
 			return fmt.Errorf("ledger extraction publish failed")
 		}
 		m.LedgerPublished = service.Now().Unix()
-		m.LedgerAttempts++
 		if err := service.Store.saveMessage(ctx, m, nil); err != nil {
 			return err
 		}
 	}
 	var stuck int
-	if err := service.Store.db.QueryRowContext(ctx, `SELECT count(*) FROM inbox_messages WHERE json_extract(data,'$.ledger_eligible')=1 AND COALESCE(json_extract(data,'$.ledger_done'),0)=0 AND COALESCE(json_extract(data,'$.ledger_attempts'),0)>?`, StuckAttempts).Scan(&stuck); err != nil {
+	if err := service.Store.db.QueryRowContext(ctx, `SELECT count(*) FROM inbox_messages WHERE json_extract(data,'$.ledger_eligible')=1 AND COALESCE(json_extract(data,'$.ledger_done'),0)=0 AND json_extract(data,'$.ledger_published') BETWEEN 1 AND ?`, service.Now().Unix()-StuckSeconds).Scan(&stuck); err != nil {
 		return err
 	}
 	if stuck > 0 {
@@ -269,7 +268,9 @@ func (store *Store) prepareLedger(ctx context.Context, effect *Effect) error {
 
 // Commit the accepted receipt and its notification together, so a crash after
 // the ledger accepts an event cannot silently lose the user's Telegram log.
-func (store *Store) saveLedgerReceipt(ctx context.Context, effect Effect, target string) error {
+// A non-zero investigateAt records possible duplicates as candidates for an
+// agent in the same transaction, instead of pointing them out in the log.
+func (store *Store) saveLedgerReceipt(ctx context.Context, effect Effect, target string, investigateAt int64) error {
 	var payload struct {
 		Fields ledgerFields `json:"fields"`
 	}
@@ -302,10 +303,14 @@ func (store *Store) saveLedgerReceipt(ctx context.Context, effect Effect, target
 	if fields.SourceURL != "" {
 		body += "\n" + fields.SourceURL
 	}
+	if effect.Status == "done" && effect.Target != "" {
+		body += "\n" + ledgerEntryURL(effect.Target, effect.Receipt)
+	}
+	candidates := []Candidate{}
 	if effect.Status == "done" && fields.Merchant != "" && fields.Date != "" {
 		day, dayErr := time.Parse("2006-01-02", fields.Date)
 		if dayErr == nil {
-			previous, err := store.effects(ctx, "json_extract(data,'$.kind')='ledger' AND json_extract(data,'$.status')='done'")
+			previous, err := store.allEffects(ctx, "json_extract(data,'$.kind')='ledger' AND json_extract(data,'$.status')='done'")
 			if err != nil {
 				return err
 			}
@@ -322,6 +327,16 @@ func (store *Store) saveLedgerReceipt(ctx context.Context, effect Effect, target
 				}
 				otherDay, err := time.Parse("2006-01-02", candidate.Fields.Date)
 				if err != nil || day.Sub(otherDay) > 7*24*time.Hour || otherDay.Sub(day) > 7*24*time.Hour {
+					continue
+				}
+				if investigateAt > 0 {
+					entry, entryErr := strconv.ParseInt(effect.Receipt, 10, 64)
+					otherEntry, otherErr := strconv.ParseInt(other.Receipt, 10, 64)
+					if entryErr != nil || otherErr != nil {
+						continue
+					}
+					candidates = append(candidates, Candidate{ID: candidateID(entry, otherEntry), EntryIDs: [2]int64{min(entry, otherEntry), max(entry, otherEntry)},
+						MessageID: effect.MessageID, Created: investigateAt, Changed: investigateAt, Status: candidatePending})
 					continue
 				}
 				if shown == 0 {
@@ -346,6 +361,16 @@ func (store *Store) saveLedgerReceipt(ctx context.Context, effect Effect, target
 	}
 	if err := saveJSON(ctx, tx, "inbox_effects", notice.ID, notice); err != nil {
 		return err
+	}
+	for _, candidate := range candidates {
+		encoded, err := json.Marshal(candidate)
+		if err != nil {
+			return err
+		}
+		// Each pair is raised once, whatever was decided about it.
+		if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO inbox_ledger_candidates (id,data) VALUES (?,?)", candidate.ID, string(encoded)); err != nil {
+			return err
+		}
 	}
 	if effect.LedgerRef != "" && effect.Status == "done" {
 		entryID, err := strconv.ParseInt(effect.Receipt, 10, 64)

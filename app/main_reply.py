@@ -162,16 +162,9 @@ def _resolve_telegram_message_id(
     if db_path is None:
         raise ValueError("telegram_message_id is required")
 
-    inbox_task = SQLiteStateStore(db_path).get_inbox_task(task_id=task_id)
-    if inbox_task is None:
-        raise ValueError("telegram_message_id is required")
-
-    message_id = inbox_task.task_message.envelope.reply_channel.metadata.get(
-        "message_id"
-    )
-    if isinstance(message_id, int) and message_id > 0:
+    message_id = SQLiteStateStore(db_path).inbox_message_id(task_id)
+    if message_id is not None:
         return message_id
-
     raise ValueError("telegram_message_id is required")
 
 

@@ -65,7 +65,7 @@ def process_task_message(
                 context,
                 task_instructions=[
                     *context.task_instructions,
-                    "A previous attempt was interrupted by the Codex usage limit. Review earlier context and actual external state before continuing; do not repeat completed side effects.",
+                    "A previous attempt was interrupted. Review earlier context and actual external state before continuing; do not repeat completed side effects.",
                 ],
             ),
         )
@@ -172,6 +172,7 @@ def process_task_message(
                 store=store,
                 task_message=task_message,
                 activity_monitor=activity_monitor,
+                run_id=run_id,
                 work_item_id=assignment.work_item_id if assignment else None,
                 model_tier=model_tier,
                 supervised=supervised,
@@ -201,6 +202,7 @@ def process_task_message(
                     store=store,
                     task_message=task_message,
                     activity_monitor=activity_monitor,
+                    run_id=run_id,
                     work_item_id=assignment.work_item_id if assignment else None,
                     model_tier="high",
                     supervised=supervised,
@@ -248,7 +250,9 @@ def process_task_message(
             ):
                 store.park_codex_quota_task(task_message.task_id)
                 quota_retry_safe = (
-                    published_incremental_reply_count == 0
+                    attempt == 1
+                    and executor_launch_count == 1
+                    and published_incremental_reply_count == 0
                     and escalation_reason is None
                     and not used_supervised_recovery
                     and _quota_failed_before_tools(execution_result.stdout)
@@ -772,6 +776,7 @@ def _executor_chain(
     store: SQLiteStateStore,
     task_message: TaskQueueMessage,
     activity_monitor: WorkerActivityMonitor,
+    run_id: str,
     work_item_id: str | None,
     model_tier: str,
     supervised: bool,
@@ -793,7 +798,7 @@ def _executor_chain(
 
         def on_output(stream: str, content: str) -> None:
             activity_monitor.record_executor_output(
-                task_message=task_message, stream=stream, content=content
+                task_message=task_message, run_id=run_id, stream=stream, content=content
             )
             if on_pr_created is None or stream != "stdout":
                 return

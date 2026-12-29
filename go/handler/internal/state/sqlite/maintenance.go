@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 )
 
@@ -11,6 +12,7 @@ import (
 func (store *Store) PruneDiagnostics(ctx context.Context, cutoff time.Time) (map[string]int64, error) {
 	// Expire unresolved holds in bounded transactions, preserving a summary for
 	// another retention period so audits can distinguish expiry from delivery.
+	started := time.Now()
 	var expired int64
 	for {
 		tx, err := store.db.BeginTx(ctx, nil)
@@ -43,15 +45,24 @@ func (store *Store) PruneDiagnostics(ctx context.Context, cutoff time.Time) (map
 			break
 		}
 	}
+	log.Printf("handler_maintenance_phase phase=github_webhook_held rows=%d duration=%s", expired, time.Since(started))
 	tables := []struct {
 		name, column, guard string
 	}{
 		{"audit_events", "created_at", "1"},
 		{"run_records", "created_at", "1"},
 		{"dispatched_event_ids", "dispatched_at", "NOT EXISTS (SELECT 1 FROM task_ledger WHERE task_id = dispatched_event_ids.task_id)"},
-		{"idempotency_keys", "seen_at", `NOT EXISTS (SELECT 1 FROM task_ledger
-            WHERE json_extract(task_payload_json, '$.envelope.source') = idempotency_keys.source
-              AND json_extract(task_payload_json, '$.envelope.dedupe_key') = idempotency_keys.dedupe_key)`},
+		// Extract the open keys once per statement. Text affinity lets SQLite
+		// index the temporary result for both parts of the lookup.
+		{"idempotency_keys", "seen_at", `NOT EXISTS (
+            WITH open_keys AS MATERIALIZED (
+                SELECT CAST(json_extract(task_payload_json, '$.envelope.source') AS TEXT) AS source,
+                       CAST(json_extract(task_payload_json, '$.envelope.dedupe_key') AS TEXT) AS dedupe_key
+                FROM task_ledger
+            )
+            SELECT 1 FROM open_keys
+            WHERE open_keys.source = idempotency_keys.source
+              AND open_keys.dedupe_key = idempotency_keys.dedupe_key)`},
 		{"dispatched_events", "dispatched_at", "1"},
 		{"completed_task_ledger", "completed_at", "NOT EXISTS (SELECT 1 FROM task_ledger WHERE task_id = completed_task_ledger.task_id)"},
 		{"github_webhook_hold_outcomes", "resolved_at", "1"},
@@ -65,10 +76,11 @@ func (store *Store) PruneDiagnostics(ctx context.Context, cutoff time.Time) (map
 		if exists == 0 {
 			continue
 		}
+		started = time.Now()
 		counts[table.name] = 0
+		// Table/column/guard come only from the fixed schema list above.
+		query := fmt.Sprintf("DELETE FROM %s WHERE rowid IN (SELECT rowid FROM %s WHERE julianday(%s) < julianday(?) AND (%s) LIMIT 100)", table.name, table.name, table.column, table.guard)
 		for {
-			// Table/column/guard come only from the fixed schema list above.
-			query := fmt.Sprintf("DELETE FROM %s WHERE rowid IN (SELECT rowid FROM %s WHERE julianday(%s) < julianday(?) AND (%s) LIMIT 100)", table.name, table.name, table.column, table.guard)
 			result, err := store.db.ExecContext(ctx, query, formatTimestamp(cutoff))
 			if err != nil {
 				return nil, fmt.Errorf("prune %s: %w", table.name, err)
@@ -82,6 +94,7 @@ func (store *Store) PruneDiagnostics(ctx context.Context, cutoff time.Time) (map
 				break
 			}
 		}
+		log.Printf("handler_maintenance_phase phase=%s rows=%d duration=%s", table.name, counts[table.name], time.Since(started))
 	}
 	return counts, nil
 }

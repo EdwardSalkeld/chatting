@@ -30,6 +30,9 @@ chatting-token-usage export --db /var/lib/worker/chatting-worker.db --days 7 > u
 
 Backfill defaults to seven days and accepts at most fourteen. It uses small
 transactions, snapshots the source high-water mark and is safe to repeat.
+Each batch reads and parses up to 500 events before taking the SQLite write
+lock. Batches without ledger inputs skip the lock. Once the writer is reserved,
+replay checks that maintenance has not expired the source events.
 Historical replay has separate metadata state so it cannot overwrite a live
 attempt's model selection. Existing response rows are retained. A window starting
 partway through a task can have unknown metadata. Capture only covers retained

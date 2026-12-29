@@ -1,5 +1,6 @@
 // Package personalinbox is the handler-owned personal mailbox workflow. It never
-// publishes personal mail to the general-purpose executor queue.
+// publishes personal mail to the general-purpose executor queue. Investigating a
+// possible duplicate queues only its identifier; see candidates.go.
 package personalinbox
 
 import (
@@ -47,6 +48,9 @@ type Config struct {
 	LedgerTarget   string `json:"ledger_telegram_target"`
 	LedgerURL      string `json:"ledger_url"`
 	LedgerTokenEnv string `json:"ledger_token_env"`
+	// LedgerAgentTokenEnv names the token that lets the handler correct ledger
+	// entries. Setting it sends possible duplicates to an agent.
+	LedgerAgentTokenEnv string `json:"ledger_agent_token_env"`
 	// DigestAt is a wall-clock time of day, "HH:MM" in Timezone. The digest is
 	// a daily round-up at a time the reader chose, not a per-message delay.
 	DigestAt string `json:"digest_at"`
@@ -118,6 +122,9 @@ func (config Config) Validate() error {
 		if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil || endpoint.RawQuery != "" || endpoint.Fragment != "" || (endpoint.Path != "" && endpoint.Path != "/") || !safeValue(config.LedgerTarget) || !safeValue(config.LedgerTokenEnv) {
 			return errors.New("personal_inbox ledger requires an HTTPS URL, token environment variable and Telegram destination")
 		}
+	}
+	if config.LedgerAgentTokenEnv != "" && (config.LedgerURL == "" || !safeValue(config.LedgerAgentTokenEnv) || config.LedgerAgentTokenEnv == config.LedgerTokenEnv) {
+		return errors.New("personal_inbox ledger_agent_token_env requires a ledger and its own environment variable")
 	}
 	if _, _, err := config.DigestTime(); err != nil {
 		return err

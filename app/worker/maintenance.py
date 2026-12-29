@@ -3,10 +3,12 @@
 import json
 import logging
 import sqlite3
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from app.models import TaskEnvelope
 from app.state.maintenance import maintain_worker
+from app.worker.executor.app_server_session import compact_journals
 
 TARGET = "database-maintenance"
 
@@ -30,7 +32,13 @@ def run_maintenance(db_path: str, content: str) -> dict[str, int]:
         Path(db_path).resolve().as_uri() + "?mode=rw", uri=True, timeout=60
     )
     try:
-        counts = maintain_worker(connection, retention_days=days)
+        now = datetime.now(UTC)
+        counts = maintain_worker(connection, retention_days=days, now=now)
+        counts["journal_outputs"] = compact_journals(
+            connection,
+            Path(f"{db_path}.sessions"),
+            cutoff=(now - timedelta(days=days)).timestamp(),
+        )
     finally:
         connection.close()
     logging.getLogger(__name__).info("worker_database_maintenance counts=%s", counts)

@@ -18,6 +18,7 @@ func TestContractRejectsInvalidFields(t *testing.T) {
 		{"egress.v2.sequenced.json", "message_type", "chatting.egress.v1"},
 		{"egress.v2.sequenced.json", "event_id", ""},
 		{"egress.v2.sequenced.json", "sequence", nil},
+		{"egress.v2.completion.json", "sequence", nil},
 	} {
 		t.Run(tc.fixture+"/"+tc.field, func(t *testing.T) {
 			var payload map[string]any
@@ -39,17 +40,16 @@ func TestContractRejectsInvalidFields(t *testing.T) {
 			}
 		})
 	}
-	completion, err := DecodeEgressQueueMessage(readFixture(t, "egress.v2.sequenced.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	completion.EventKind, completion.Sequence = "completion", nil
-	if err := completion.Validate(); err == nil {
-		t.Fatal("accepted unsequenced completion")
-	}
 }
 
 func TestGoldenContractFixtures(t *testing.T) {
+	marshalEgress := func(raw []byte) ([]byte, error) {
+		parsed, err := DecodeEgressQueueMessage(raw)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(parsed)
+	}
 	tests := []struct {
 		name   string
 		decode func([]byte) ([]byte, error)
@@ -64,32 +64,10 @@ func TestGoldenContractFixtures(t *testing.T) {
 				return json.Marshal(parsed)
 			},
 		},
-		{
-			name: "egress.v2.sequenced.json",
-			decode: func(raw []byte) ([]byte, error) {
-				parsed, err := DecodeEgressQueueMessage(raw)
-				if err != nil {
-					return nil, err
-				}
-				if parsed.Sequence == nil || *parsed.Sequence != 0 {
-					t.Fatalf("%s sequence = %#v", "egress.v2.sequenced.json", parsed.Sequence)
-				}
-				return json.Marshal(parsed)
-			},
-		},
-		{
-			name: "egress.v2.incremental.json",
-			decode: func(raw []byte) ([]byte, error) {
-				parsed, err := DecodeEgressQueueMessage(raw)
-				if err != nil {
-					return nil, err
-				}
-				if parsed.Sequence != nil {
-					t.Fatalf("%s sequence = %#v", "egress.v2.incremental.json", parsed.Sequence)
-				}
-				return json.Marshal(parsed)
-			},
-		},
+		{"egress.v2.sequenced.json", marshalEgress},
+		{"egress.v2.incremental.json", marshalEgress},
+		{"egress.v2.completion.json", marshalEgress},
+		{"egress.v2.reaction.json", marshalEgress},
 	}
 
 	for _, test := range tests {

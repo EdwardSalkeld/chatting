@@ -9,6 +9,8 @@ from __future__ import annotations
 import fcntl
 import ctypes
 import json
+import logging
+import sqlite3
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -44,6 +46,78 @@ def _write(path: Path, value: dict) -> None:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
+
+
+def compact_journals(db: sqlite3.Connection, root: Path, *, cutoff: float) -> int:
+    """Drop duplicate streams only after inbox compaction. Never remove a replay key."""
+    if root.is_symlink() or not root.exists():
+        return 0
+    changed = 0
+    for directory in root.iterdir():
+        if (
+            directory.is_symlink()
+            or not directory.is_dir()
+            or directory.stat().st_mode & 0o077
+        ):
+            continue
+        # Match the startup/migration lock order. Busy sessions wait for the
+        # next maintenance pass, without stopping or waking a session owner.
+        try:
+            with (
+                (directory / "startup.lock").open("r+") as startup,
+                (directory / "owner.lock").open("r+") as owner,
+            ):
+                try:
+                    for lock in (startup, owner):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                if (directory / "pending.json").exists():
+                    continue
+                for journal in directory.glob("request-*.json"):
+                    if (
+                        journal.is_symlink()
+                        or not journal.is_file()
+                        or journal.stat().st_mtime >= cutoff
+                    ):
+                        continue
+                    try:
+                        changed += _compact_result(db, journal)
+                    except ValueError, TypeError:
+                        logging.getLogger(__name__).warning(
+                            "Invalid request journal, leaving intact: %s", journal
+                        )
+        except FileNotFoundError:
+            # A new session may not have created both locks yet.
+            continue
+    return changed
+
+
+def _compact_result(db: sqlite3.Connection, journal: Path) -> bool:
+    with journal.open("rb") as stream:
+        # Older results have no task link. Compacted results use that same
+        # shape. Avoid decoding their potentially large transcripts each day.
+        legacy = b'{"result":'
+        if stream.read(len(legacy)) == legacy:
+            return False
+        stream.seek(0)
+        saved = json.load(stream)
+    task_id = saved.get("task_id") if isinstance(saved, dict) else None
+    if not isinstance(task_id, str) or "result" not in saved or "state" in saved:
+        return False
+    if not db.execute(
+        """SELECT 1 FROM worker_inbox WHERE task_id=? AND state='completed'
+                  AND lease_owner IS NULL
+                  AND (task_payload_json='{}' OR task_payload_json=json_object(
+                       'message_id',json_extract(task_payload_json,'$.message_id')))""",
+        (task_id,),
+    ).fetchone():
+        return False
+    result = ExecutionResult(**saved["result"]).to_dict()
+    result.pop("stdout", None)
+    result.pop("stderr", None)
+    _write(journal, {"result": result})
+    return True
 
 
 class AppServer:
@@ -327,7 +401,13 @@ class Session:
                 stderr="".join(captured["stderr"]),
             )
         if journal.exists():
-            _write(journal, {"result": result.to_dict()})
+            _write(
+                journal,
+                {
+                    "task_id": request["payload"]["task"]["task_id"],
+                    "result": result.to_dict(),
+                },
+            )
             # A leftover marker is harmless: the next request checks the result
             # journal before deciding whether an earlier turn is uncertain.
             pending.unlink(missing_ok=True)

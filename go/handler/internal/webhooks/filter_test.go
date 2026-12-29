@@ -11,6 +11,57 @@ import (
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/state/sqlite"
 )
 
+func TestInvalidShapeDiagnostic(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	f := &Filter{Store: store, Login: "ExampleBot"}
+	for _, tc := range []struct {
+		body, kind, field string
+	}{
+		{`{"issue":{"number":"private-value"}}`, "type_mismatch", "issue.number"},
+		{`{"issue":`, "invalid_json", ""},
+	} {
+		d, err := f.Evaluate(ctx, []byte(tc.body), "issues", "")
+		if err != nil || d.Reason != "invalid_event_shape" || d.ShapeError == nil || d.ShapeError.Kind != tc.kind || d.ShapeError.Field != tc.field {
+			t.Fatalf("body %s decision %+v detail %+v error %v", tc.body, d, d.ShapeError, err)
+		}
+		encoded, err := json.Marshal(d)
+		if err != nil || strings.Contains(string(encoded), "private") {
+			t.Fatalf("diagnostic contains payload data: %s, %v", encoded, err)
+		}
+	}
+}
+
+func TestStatusChangeWithObjectHistory(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	f := &Filter{Store: store, Login: "ExampleBot", TrustedSenders: []string{"alice"}}
+	body := `{"action":"status_changed","sender":{"login":"alice"},"repository":{"full_name":"o/r"},"issue":{"number":1},"changes":{"status":{"from":{"id":123,"name":"Todo"}}}}`
+	d, err := f.Evaluate(ctx, []byte(body), "issues", "")
+	if err != nil || d.Reason == "invalid_event_shape" || d.Disposition == "needs_context" {
+		t.Fatalf("decision %+v error %v", d, err)
+	}
+}
+
+func TestMalformedEditHistoryNeedsContext(t *testing.T) {
+	p := filterPayload{}
+	if err := json.Unmarshal([]byte(`{"action":"edited","changes":{"body":{"from":{"id":123}}}}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	disposition, reason := actionDecision(p, "issues", &subject{Body: "new"})
+	if disposition != "needs_context" || reason != "missing_edit_history" {
+		t.Fatalf("%s %s", disposition, reason)
+	}
+}
+
 func TestTagWatchLifecycle(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "handler.db")

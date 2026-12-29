@@ -7,7 +7,7 @@ The handler reads mail over JMAP, persists messages, and publishes
 classification requests to `chatting.personal-inbox.tasks.v1`. A worker thread
 asks Jev for a category and Codex for a summary/action/deadline. It returns data on
 `chatting.personal-inbox.results.v1`. The handler applies fixed policy and
-records every external effect. Personal mail never enters `chatting.tasks.v1` or
+records every external effect. Personal mail never enters ordinary work item queues or
 the general-purpose Codex executor.
 
 Jev also screens for authentication and account-access mail, including verification, one-time codes and password resets. A positive or uncertain auth assessment bypasses Codex summarisation, keeps the message in its current mailbox, and sends its type, sender, subject and a mail-client link (or message reference if a link is unavailable) to the action Telegram destination. If Jev fails, the existing fail-closed review path applies.
@@ -50,7 +50,7 @@ paths, while retaining Jev's category. Summary failures produce a notice to read
 the original, retaining the category and confidence.
 The worker retries a rejected HTTP 400 classification once after one second, except for a known input-size error; rate-limit retries share the existing three-second wait budget. If retrying fails, it still fails closed. Logs record only the HTTP status, a fixed description of the provider response structure, model, excerpt length and rules revision; they do not record provider-supplied text or email contents.
 
-The Jev version is pinned to `jev-1.13.0`. Choice confidence is derived from
+The Jev version is pinned to `jev-1.16.0`, the long-term support release. Choice confidence is derived from
 the option probabilities, not another probability of correctness. The worker
 validates the distribution and confidence (allowing rounding) and reports
 the provider's confidence. The handler compares it with `confidence_threshold`
@@ -131,7 +131,10 @@ If the server can no longer calculate changes from the stored state it reports
 arrived during the gap is not ingested; inspect the inbox directly.
 
 Already-persisted tasks continue while the mail server is down, and
-classification requests without a result are republished after ten minutes. The
+classification, ledger and digest requests are published once on confirmation.
+Unconfirmed sends retry with stable IDs. A missing classification or ledger
+result raises a warning after twenty minutes. Check quota and the invalid queue
+before intervening. The
 worker caches model output before publication; an ACK failure replays that
 cached response. The handler accepts only the first valid classification per
 message. Unknown/invalid messages go to `chatting.personal-inbox.invalid.v1`.
@@ -176,7 +179,7 @@ name alone when that name is unambiguous.
 
 Classification runs as a thread of the ordinary worker, not a separate service.
 It shares that process and its existing `TYPESAFE_API_KEY`, but not its
-executor: personal mail has its own queue and never enters `chatting.tasks.v1`.
+executor: personal mail has its own queue and never enters ordinary work item queues.
 
 The thread starts only when both of these are set, so the default is off:
 
@@ -354,8 +357,44 @@ the message. The handler links it to a prior entry only for the same merchant,
 reference, amount and currency; refunds, cancellations and failed payments
 are not order updates. It resolves the link before the first delivery attempt
 and freezes it for retries. Other same-merchant entries within seven days are
-flagged as possible duplicates in the delivery notice, not merged. Manual
-ledger corrections remain locked by the ledger.
+possible duplicates, handled as described below, and never merged by this
+match alone. Manual ledger corrections remain locked by the ledger.
+
+#### Investigating possible duplicates
+
+Set `ledger_agent_token_env` to the name of the variable holding the ledger's
+agent token (`LEDGER_AGENT_TOKEN` there) to have an agent settle possible
+duplicates. It needs a ledger whose entries have versions. When the setting or
+its variable is missing, possible duplicates are only listed in the delivery
+notice.
+
+Each pair of entries becomes one candidate, saved in the same transaction as
+the ledger receipt and never raised twice. The handler queues it as background
+work in the `ledger_telegram_target` chat's work item, so candidates are
+investigated one at a time. The task contains the candidate's ID and no mail or
+ledger content.
+
+The agent uses two routes on the loopback admin server:
+
+- `GET /api/personal-inbox/ledger-candidates?id=<id>` returns both entries as
+  they are now and the stored mail behind them. Without `id` it lists
+  unresolved candidates.
+- `POST /api/personal-inbox/ledger-candidates/decide` takes one decision:
+  `merge`, `distinct`, `correct`, `void` or `blocked`, with a reason and the
+  versions of both entries that were read.
+
+The handler holds the token and makes the change. It accepts only the
+candidate's own entries and refuses a decision based on outdated versions. The
+change is stored before it is sent and has a fixed operation ID, so an outage or
+restart finishes it without applying it twice. A correction leaves the
+candidate open for a final decision.
+
+Merges, corrections, voided entries and blockers are reported to
+`ledger_telegram_target` with ledger and email links. Distinct purchases are
+not reported. An investigation with no decision after 24 hours is queued again;
+after three attempts it is reported as a blocker, and a later decision is still
+accepted. Ledger outages do not use up attempts and appear in the
+`ledger_candidates` step health.
 
 For newly discovered mail, the handler fetches up to three PDF attachments
 (10 MiB each) into a dedicated directory under the configured shared Telegram
@@ -372,9 +411,24 @@ notice linking to the email when the spending amount cannot otherwise be
 established, or when another PDF was processed only partially. The handler
 retains staged files for seven days after their last use and removes stale
 PDFs during inbox processing.
+
+For an investigation, an authorized local agent can request a fresh staging
+attempt by POSTing `{"message_id":"..."}` to the loopback-only
+`/api/personal-inbox/ledger-attachments` endpoint. It returns shared paths for
+the PDFs attached to that stored, ledger-eligible message; it never accepts an
+arbitrary blob ID or exposes mailbox credentials. A failed or partial staging
+attempt returns 503. The endpoint does not itself create or change an entry.
 This applies to newly discovered mail; older messages are not replayed.
 The `ledger_publish` cycle step exposes extraction problems in the existing
 personal inbox health view.
+
+The inbox collector shares the worker's Codex quota gate. While quota is
+blocked, it leaves jobs in the broker without calling either model provider.
+A detected Codex usage limit, or a quota gate closing during a failed ledger
+attempt, does not consume the three-attempt extraction budget. When a fresh
+quota poll confirms availability, processing resumes; an already leased job
+may wait for its broker lease to expire. Other extraction failures remain
+bounded and produce a review notice after three attempts.
 
 `dry_run: true` records effects as previews instead of performing them, but
 still sends mail to the model providers. Setting it pauses pending live
@@ -391,8 +445,8 @@ These routes exist only when the connector is enabled, on the existing
 - `GET /api/personal-inbox`: first 100 messages, their derived status, pending/
   uncertain effects, effect counts, last successful cycle and last cycle error.
   Pass `?after=<last message id>` to page through messages in ID order.
-  `steps` reports the last success and last error of each cycle step
-  (`results`, `ingest`, `publish`, `digest`, `perform`) separately. A mail
+  `steps` reports the last success and last error of each cycle step (such as
+  `results`, `ingest`, `publish`, `digest` and `perform`) separately. A mail
   server outage holds back `last_success` for the whole cycle, so read `steps`
   to tell a dead workflow from one that is only failing to ingest.
 - `GET /api/personal-inbox/effects`: first 100 effects, including durable

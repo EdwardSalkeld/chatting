@@ -74,7 +74,9 @@ needed, even when their item's reply channel is Telegram.
 
 Before starting a model turn the owner fsyncs a request journal. Completed
 requests return their cached result on transport retries, so a dropped connection
-cannot repeat their side effects. Failed/interrupted turns are errors, not
+cannot repeat their side effects. After [scheduled cleanup](database-maintenance.md#recovery-journals),
+a retry of a settled request returns the original outcome without replaying
+expired output. Failed/interrupted turns are errors, not
 successful completion. A crash leaving a `submitted` journal blocks subsequent
 turns in that session: inspect the Codex rollout, session log and delivered replies
 before reconciling it. After determining what ran, remove that request journal and

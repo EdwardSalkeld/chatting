@@ -2,7 +2,7 @@ import random
 
 import pytest
 
-from app.worker.speculative_quota import Job, choose_pair, eligible
+from app.worker.speculative_quota import WEEK_SECONDS, Job, choose_pair, eligible
 
 
 NOW = 1_000_000
@@ -48,3 +48,20 @@ def test_prefers_untried_pairs_then_oldest():
     )
     with pytest.raises(ValueError):
         choose_pair([], ["a"], [], rng=random.Random(1))
+
+
+def test_weekly_pacing_and_final_six_hour_reserve():
+    # Empty usage stays idle until 10% of the seven-day period has passed.
+    assert not eligible(snapshot(used=0, reset=NOW + WEEK_SECONDS), NOW, NOW)
+    assert not eligible(snapshot(used=0, reset=NOW + WEEK_SECONDS * 0.9), NOW, NOW)
+    assert eligible(snapshot(used=0, reset=NOW + WEEK_SECONDS * 0.9 - 1), NOW, NOW)
+    # At half a week, the target is 60% remaining, and equality does not start.
+    assert not eligible(snapshot(used=40, reset=NOW + WEEK_SECONDS / 2), NOW, NOW)
+    assert eligible(snapshot(used=39, reset=NOW + WEEK_SECONDS / 2), NOW, NOW)
+    assert not eligible(snapshot(used=41, reset=NOW + WEEK_SECONDS / 2), NOW, NOW)
+    # The prior final-six-hours rule spends surplus down to the 10% reserve.
+    assert not eligible(snapshot(used=89, reset=NOW + 6 * 3600), NOW, NOW)
+    assert eligible(snapshot(used=89, reset=NOW + 6 * 3600 - 1), NOW, NOW)
+    assert not eligible(snapshot(used=90, reset=NOW + 1), NOW, NOW)
+    assert not eligible(snapshot(used=0, reset=NOW + WEEK_SECONDS + 1), NOW, NOW)
+    assert not eligible(snapshot(used=0, reset=NOW), NOW, NOW)

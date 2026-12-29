@@ -3,6 +3,7 @@
   "message_type": "chatting.task.v1",
   "trace_id": "trace:fixture:email:1",
   "task_id": "task:email:fixture:1",
+  "work_item_id": "item_0123456789abcdef0123456789abcdef",
   "emitted_at": "2026-05-12T09:00:01Z",
   "envelope": {
     "schema_version": "1.0",
@@ -48,7 +49,8 @@
       }
     },
     "conversation_channels": [
-      {"type": "telegram", "target": "-100", "metadata": {"chat_title": "Project"}}
+      {"type": "telegram", "target": "-100", "metadata": {"chat_title": "Project"}},
+      {"type": "email", "target": "alice@example.com"}
     ],
     "dedupe_key": "email:fixture:1"
   }

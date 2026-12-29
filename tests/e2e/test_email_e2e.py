@@ -131,6 +131,7 @@ class EmailE2ETests(unittest.TestCase):
                         str(server_bin),
                         f"--port={bbmb_port}",
                         f"--metrics-port={bbmb_metrics_port}",
+                        f"--db={temp_root}/bbmb.db",
                     ],
                     cwd=repo_root,
                     stdout=subprocess.PIPE,

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/contracts"
+	"github.com/EdwardSalkeld/chatting/go/handler/internal/telegramhttp"
 )
 
 const telegramParseMode = "HTML"
@@ -58,7 +59,7 @@ func NewTelegramMessageSender(config TelegramConfig) (*TelegramMessageSender, er
 	}
 	client := config.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: timeout}
+		client = telegramhttp.NewClient(timeout)
 	}
 	allowedDirs := make([]string, 0, len(config.AttachmentAllowedDirs))
 	for _, dir := range config.AttachmentAllowedDirs {

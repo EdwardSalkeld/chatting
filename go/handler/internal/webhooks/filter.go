@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -17,13 +18,42 @@ type FilterStore interface {
 }
 
 type Decision struct {
-	Disposition string `json:"disposition"`
-	Reason      string `json:"reason"`
-	Watched     bool   `json:"watched"`
-	NewWatch    bool   `json:"new_watch,omitempty"`
+	Disposition string      `json:"disposition"`
+	Reason      string      `json:"reason"`
+	Watched     bool        `json:"watched"`
+	NewWatch    bool        `json:"new_watch,omitempty"`
+	ShapeError  *shapeError `json:"shape_error,omitempty"`
 	// Routing evidence only: never serialized into filter diagnostics or used
 	// to replace the original signed body for task identity/deduplication.
 	WorkflowTarget string `json:"-"`
+}
+
+// Shape errors expose only fixed field names, never values or raw error text.
+type shapeError struct {
+	Kind  string `json:"kind"`
+	Field string `json:"field,omitempty"`
+}
+
+func invalidShape(err error) Decision {
+	d := decision("needs_context", "invalid_event_shape")
+	d.ShapeError = &shapeError{Kind: "other"}
+	var mismatch *json.UnmarshalTypeError
+	var syntax *json.SyntaxError
+	switch {
+	case errors.As(err, &mismatch):
+		d.ShapeError.Kind = "type_mismatch"
+		if strings.HasPrefix(mismatch.Field, "changes.") && strings.HasSuffix(mismatch.Field, ".from") {
+			d.ShapeError.Field = "changes.from"
+			return d
+		}
+		switch mismatch.Field {
+		case "action", "sender.login", "assignee.login", "repository.full_name", "repository.default_branch", "issue.number", "issue.user.login", "issue.title", "issue.body", "issue.draft", "pull_request.number", "pull_request.user.login", "pull_request.title", "pull_request.body", "pull_request.draft", "comment.body", "review.body", "changes.from", "workflow_run.id", "workflow_run.workflow_id", "workflow_run.run_number", "workflow_run.run_attempt", "workflow_run.head_sha", "workflow_run.conclusion":
+			d.ShapeError.Field = mismatch.Field
+		}
+	case errors.As(err, &syntax):
+		d.ShapeError.Kind = "invalid_json"
+	}
+	return d
 }
 
 // Filter serializes decisions and state writes within the handler process.
@@ -82,7 +112,7 @@ type filterPayload struct {
 	Comment *textObject `json:"comment"`
 	Review  *textObject `json:"review"`
 	Changes map[string]struct {
-		From string `json:"from"`
+		From json.RawMessage `json:"from"`
 	} `json:"changes"`
 	Run     *workflow `json:"workflow_run"`
 	Release *struct {
@@ -106,7 +136,7 @@ func (f *Filter) Evaluate(ctx context.Context, body []byte, event, delivery stri
 	}
 	var p filterPayload
 	if err := json.Unmarshal(body, &p); err != nil {
-		return decision("needs_context", "invalid_event_shape"), nil
+		return invalidShape(err), nil
 	}
 	// Hash the event/body as well as recording the delivery ID. Headers are not
 	// signed; changing a delivery header must not bypass duplicate suppression.
@@ -302,13 +332,19 @@ func mention(text, login string) bool {
 
 func normalized(text string) string { return strings.Join(strings.Fields(text), " ") }
 
-func meaningfulEdit(p filterPayload, current map[string]string) bool {
+func meaningfulEdit(p filterPayload, current map[string]string) (bool, bool) {
 	for field, value := range current {
-		if change, ok := p.Changes[field]; ok && normalized(change.From) != normalized(value) {
-			return true
+		if change, ok := p.Changes[field]; ok {
+			var from string
+			if len(change.From) == 0 || json.Unmarshal(change.From, &from) != nil {
+				return false, false
+			}
+			if normalized(from) != normalized(value) {
+				return true, true
+			}
 		}
 	}
-	return false
+	return false, true
 }
 
 func actionDecision(p filterPayload, event string, s *subject) (string, string) {
@@ -334,7 +370,11 @@ func actionDecision(p filterPayload, event string, s *subject) (string, string) 
 		if len(p.Changes) == 0 {
 			return "needs_context", "missing_edit_history"
 		}
-		if meaningfulEdit(p, current) {
+		meaningful, valid := meaningfulEdit(p, current)
+		if !valid {
+			return "needs_context", "missing_edit_history"
+		}
+		if meaningful {
 			return "keep", "meaningful_edit"
 		}
 		return "drop", "cosmetic_edit"
@@ -419,9 +459,9 @@ func (f *Filter) workflowDecision(ctx context.Context, p filterPayload) (Decisio
 		}
 		if len(r.PullRequests) == 0 {
 			// Only an explicitly configured fallback may take unowned default-branch
-			// push failures. Track its own alert state so success does not announce
+			// push and chained workflow failures. Track its own alert state so success does not announce
 			// a recovery for a failure that was never sent to Alerts.
-			if f.UnownedFailureAlertChatID != "" && r.Event == "push" && p.Repository.DefaultBranch != "" && r.HeadBranch == p.Repository.DefaultBranch && r.ID > 0 && r.WorkflowID > 0 && r.RunNumber > 0 && r.RunAttempt > 0 && r.HeadSHA != "" {
+			if f.UnownedFailureAlertChatID != "" && (r.Event == "push" || r.Event == "workflow_run") && p.Repository.DefaultBranch != "" && r.HeadBranch == p.Repository.DefaultBranch && r.ID > 0 && r.WorkflowID > 0 && r.RunNumber > 0 && r.RunAttempt > 0 && r.HeadSHA != "" {
 				sharedKey := contracts.GitHubWorkflowHistoryKey(f.Login, p.Repository.FullName, r.WorkflowID, r.HeadSHA, r.Event, r.HeadBranch)
 				shared, err := f.Store.WebhookState(ctx, "workflow", sharedKey)
 				if err != nil {

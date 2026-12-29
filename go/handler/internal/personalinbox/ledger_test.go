@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLedgerPerformerUsesOnlyConfiguredEndpointAndToken(t *testing.T) {
@@ -226,7 +227,7 @@ func TestLedgerMatchesOnlyKnownMerchantAndOrderReference(t *testing.T) {
 	first := effects[0]
 	first.Status = "done"
 	first.Receipt = "42"
-	if err := service.Store.saveLedgerReceipt(ctx, first, "ledger-log"); err != nil {
+	if err := service.Store.saveLedgerReceipt(ctx, first, "ledger-log", 0); err != nil {
 		t.Fatal(err)
 	}
 	result("two", "shop", "payment")
@@ -306,15 +307,37 @@ func TestSimilarOrdersProduceReviewSuggestion(t *testing.T) {
 	ctx := context.Background()
 	first := Effect{ID: "first:ledger", MessageID: "first", Kind: "ledger", Status: "done", Receipt: "12", Body: `{"fields":{"merchant":"Leeds Veg Box","date":"2026-12-10","amount":"30.20","currency":"GBP","source_url":"https://mail.example/first"}}`}
 	second := Effect{ID: "second:ledger", MessageID: "second", Kind: "ledger", Status: "done", Receipt: "13", Body: `{"fields":{"merchant":"Leeds Veg Box","date":"2026-12-07","amount":"30.85","currency":"GBP","source_url":"https://mail.example/second"}}`}
-	if err := service.Store.saveLedgerReceipt(ctx, first, "ledger-log"); err != nil {
+	if err := service.Store.saveLedgerReceipt(ctx, first, "ledger-log", 0); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.Store.saveLedgerReceipt(ctx, second, "ledger-log"); err != nil {
+	if err := service.Store.saveLedgerReceipt(ctx, second, "ledger-log", 0); err != nil {
 		t.Fatal(err)
 	}
 	effects, err := service.Store.effects(ctx, "id=?", "second:ledger-telegram")
 	if err != nil || len(effects) != 1 || !strings.Contains(effects[0].Body, "Possible duplicate") || !strings.Contains(effects[0].Body, "https://mail.example/first") {
 		t.Fatalf("missing review suggestion: %+v %v", effects, err)
+	}
+}
+
+func TestDuplicateSuggestionConsidersEveryDeliveredEntry(t *testing.T) {
+	service, _, _, _ := fixture(t)
+	ctx := context.Background()
+	save := func(id, receipt, merchant string) {
+		t.Helper()
+		effect := Effect{ID: id + ":ledger", MessageID: id, Kind: "ledger", Status: "done", Receipt: receipt, Body: fmt.Sprintf(`{"fields":{"merchant":%q,"date":"2026-12-10","amount":"30.20","currency":"GBP","source_url":"https://mail.example/%s"}}`, merchant, id)}
+		if err := service.Store.saveLedgerReceipt(ctx, effect, "ledger-log", 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The match sorts after more than one page of unrelated deliveries.
+	for i := range 100 {
+		save(fmt.Sprintf("a%03d", i), fmt.Sprint(i+1), fmt.Sprintf("Shop %d", i))
+	}
+	save("z-match", "101", "Leeds Veg Box")
+	save("new", "102", "Leeds Veg Box")
+	effects, err := service.Store.effects(ctx, "id=?", "new:ledger-telegram")
+	if err != nil || len(effects) != 1 || !strings.Contains(effects[0].Body, "https://mail.example/z-match") {
+		t.Fatalf("missed a duplicate beyond the first page: %+v %v", effects, err)
 	}
 }
 
@@ -337,7 +360,7 @@ func TestOrderMatchIsFrozenBeforeRetry(t *testing.T) {
 	}
 	first, _ := service.Store.effects(ctx, "id=?", "first:ledger")
 	first[0].Status, first[0].Receipt = "done", "42"
-	if err := service.Store.saveLedgerReceipt(ctx, first[0], "ledger-log"); err != nil {
+	if err := service.Store.saveLedgerReceipt(ctx, first[0], "ledger-log", 0); err != nil {
 		t.Fatal(err)
 	}
 	second, _ := service.Store.effects(ctx, "id=?", "second:ledger")
@@ -389,11 +412,13 @@ func TestLedgerOnlyPublishesEligibleNewMessages(t *testing.T) {
 	if broker.publications[TasksQueue] != 1 || broker.queues[TasksQueue][0].Payload["message_id"] != "new" {
 		t.Fatal("unexpected historical extraction")
 	}
+	later := service.Now().Add(15 * time.Minute)
+	service.Now = func() time.Time { return later }
 	if err := service.publishLedger(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if broker.publications[TasksQueue] != 1 {
-		t.Fatal("republished before retry interval")
+		t.Fatal("republished a confirmed extraction")
 	}
 }
 

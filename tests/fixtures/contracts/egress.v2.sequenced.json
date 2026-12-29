@@ -12,6 +12,10 @@
     "channel": "email",
     "target": "alice@example.com",
     "body": "Here is the requested summary.",
+    "attachment": {
+      "uri": "file:///tmp/chatting-fixtures/summary.md",
+      "name": "summary.md"
+    },
     "metadata": {
       "thread_id": "thread-fixture-1"
     }

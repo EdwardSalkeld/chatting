@@ -29,7 +29,9 @@ class TypeSafeTransportTests(unittest.TestCase):
             failed_ack = False
 
             def pickup_json(self, *args, **kwargs):
-                return SimpleNamespace(guid="same", payload=mail_task())
+                return SimpleNamespace(
+                    receipt="receipt-1", guid="same", payload=mail_task()
+                )
 
             def publish_json(self, queue, result):
                 outputs.append(result)

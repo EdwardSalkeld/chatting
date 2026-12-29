@@ -511,7 +511,7 @@ class PersonalInboxBrokerTests(unittest.TestCase):
                 first = broker.pickup_json(RESULTS_QUEUE, timeout_seconds=30)
                 self.assertIsNotNone(first)
                 self.assertEqual(first.payload["classification"]["category"], "order")
-                broker.ack(RESULTS_QUEUE, first.guid)
+                broker.ack(RESULTS_QUEUE, first.guid, first.receipt)
                 broker.publish_json(TASKS_QUEUE, mail_task())
                 cache = sqlite3.connect(cache_path)
                 try:
@@ -543,6 +543,32 @@ class PersonalInboxBrokerTests(unittest.TestCase):
 
 
 class CodexInvocationTests(unittest.TestCase):
+    def test_codex_quota_failure_is_distinguished_without_exposing_output(self):
+        from app.personal_inbox import CodexQuotaExhausted
+
+        for stdout, stderr in [
+            ('{"error":"usageLimitExceeded"}', ""),
+            ("", "You've hit your usage limit PRIVATE"),
+        ]:
+            with (
+                self.subTest(stdout=bool(stdout)),
+                patch(
+                    "app.personal_inbox.subprocess.run",
+                    return_value=subprocess.CompletedProcess([], 1, stdout, stderr),
+                ),
+            ):
+                with self.assertRaises(CodexQuotaExhausted) as caught:
+                    codex_structured("prompt", {}, {}, model="test")
+                self.assertNotIn("PRIVATE", str(caught.exception))
+        with patch(
+            "app.personal_inbox.subprocess.run",
+            return_value=subprocess.CompletedProcess(
+                [], 1, "", "unrelated private error"
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "codex exited non-zero"):
+                codex_structured("prompt", {}, {}, model="test")
+
     def test_usage_storage_error_does_not_replace_model_result_or_failure(self):
         def failed_sink(_record):
             raise sqlite3.OperationalError("PRIVATE DATABASE DETAIL")
@@ -683,7 +709,7 @@ class WorkerCacheTests(unittest.TestCase):
 
             def pickup_json(self, queue, **kwargs):
                 return (
-                    PickedMessage(guid="g", payload=task)
+                    PickedMessage(receipt="receipt-1", guid="g", payload=task)
                     if queue == TASKS_QUEUE
                     else None
                 )
@@ -691,7 +717,7 @@ class WorkerCacheTests(unittest.TestCase):
             def publish_json(self, queue, payload):
                 self.published.append((queue, payload))
 
-            def ack(self, queue, guid):
+            def ack(self, queue, guid, receipt):
                 pass
 
         broker = Broker()

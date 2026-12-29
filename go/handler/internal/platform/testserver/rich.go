@@ -254,7 +254,7 @@ func seedRichInbox(ctx context.Context, inboxPath string, now time.Time, rng *ra
 		message.Mail = personalinbox.Mail{From: mail.sender, Subject: mail.subject, Date: created.Format(time.RFC1123Z)}
 		if index%12 == 5 {
 			message.Created = now.Add(-time.Duration(5+index) * time.Minute).Unix()
-			message.Attempts = index % 5
+			message.Published = message.Created
 		} else {
 			confidence := 0.8 + rng.Float64()*0.19
 			if category == "review" {

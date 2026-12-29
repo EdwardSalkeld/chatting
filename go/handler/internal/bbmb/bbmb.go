@@ -23,10 +23,10 @@ const MaxMessageSize = 1024 * 1024
 const DefaultIOTimeout = 30 * time.Second
 
 const (
-	commandEnsureQueue   byte = 0x01
-	commandAddMessage    byte = 0x02
-	commandPickupMessage byte = 0x03
-	commandDeleteMessage byte = 0x04
+	commandEnsureQueue       byte = 0x01
+	commandAddMessage        byte = 0x02
+	commandPickupWithReceipt byte = 0x05
+	commandAcknowledge       byte = 0x06
 )
 
 const (
@@ -40,7 +40,7 @@ const (
 
 var (
 	ErrQueueEmpty      = errors.New("queue is empty")
-	ErrNotFound        = errors.New("message not found")
+	ErrNotFound        = errors.New("delivery expired, reassigned or already removed")
 	ErrInvalidChecksum = errors.New("server rejected checksum")
 	ErrMessageTooLarge = errors.New("message too large")
 	ErrServer          = errors.New("server internal error")
@@ -68,11 +68,13 @@ func (err *OperationError) Unwrap() error {
 }
 
 type PickedMessage struct {
+	Receipt string
 	GUID    string
 	Payload map[string]any
 }
 
 type Message struct {
+	Receipt  string
 	GUID     string
 	Content  string
 	Checksum string
@@ -167,8 +169,8 @@ func (client *Client) PickupMessage(ctx context.Context, queueName string, timeo
 	if err := validateQueueName(queueName); err != nil {
 		return Message{}, err
 	}
-	if timeoutSeconds < 0 {
-		return Message{}, errors.New("timeout_seconds must be non-negative")
+	if timeoutSeconds <= 0 || uint64(timeoutSeconds) > 1<<32-1 {
+		return Message{}, errors.New("timeout_seconds must be a positive uint32")
 	}
 	if waitSeconds < 0 {
 		return Message{}, errors.New("wait_seconds must be non-negative")
@@ -178,7 +180,7 @@ func (client *Client) PickupMessage(ctx context.Context, queueName string, timeo
 	if waitSeconds > 0 {
 		payload = binary.BigEndian.AppendUint32(payload, uint32(waitSeconds))
 	}
-	response, err := client.roundTrip(ctx, commandPickupMessage, payload, time.Duration(waitSeconds)*time.Second)
+	response, err := client.roundTrip(ctx, commandPickupWithReceipt, payload, time.Duration(waitSeconds)*time.Second)
 	if err != nil {
 		return Message{}, err
 	}
@@ -196,11 +198,18 @@ func (client *Client) PickupMessage(ctx context.Context, queueName string, timeo
 		if err != nil {
 			return Message{}, err
 		}
-		messageChecksum, _, err := readString(response, offset)
+		messageChecksum, offset, err := readString(response, offset)
 		if err != nil {
 			return Message{}, err
 		}
-		return Message{GUID: guid, Content: content, Checksum: messageChecksum}, nil
+		receipt, _, err := readString(response, offset)
+		if err != nil {
+			return Message{}, err
+		}
+		if receipt == "" {
+			return Message{}, errors.New("missing pickup receipt")
+		}
+		return Message{Receipt: receipt, GUID: guid, Content: content, Checksum: messageChecksum}, nil
 	case statusEmptyQueue:
 		return Message{}, ErrQueueEmpty
 	case statusInternalError:
@@ -210,7 +219,7 @@ func (client *Client) PickupMessage(ctx context.Context, queueName string, timeo
 	}
 }
 
-func (client *Client) DeleteMessage(ctx context.Context, queueName string, guid string) error {
+func (client *Client) Acknowledge(ctx context.Context, queueName string, guid, receipt string) error {
 	if err := validateQueueName(queueName); err != nil {
 		return err
 	}
@@ -218,8 +227,12 @@ func (client *Client) DeleteMessage(ctx context.Context, queueName string, guid 
 		return errors.New("guid is required")
 	}
 	payload := writeString(queueName)
+	if receipt == "" {
+		return errors.New("receipt is required")
+	}
 	payload = append(payload, writeString(guid)...)
-	response, err := client.roundTrip(ctx, commandDeleteMessage, payload, 0)
+	payload = append(payload, writeString(receipt)...)
+	response, err := client.roundTrip(ctx, commandAcknowledge, payload, 0)
 	if err != nil {
 		return err
 	}
@@ -235,7 +248,7 @@ func (client *Client) DeleteMessage(ctx context.Context, queueName string, guid 
 	case statusInternalError:
 		return ErrServer
 	default:
-		return fmt.Errorf("delete_message_failed_status:%d", status)
+		return fmt.Errorf("acknowledge_failed_status:%d", status)
 	}
 }
 
@@ -332,11 +345,11 @@ func (adapter *Adapter) PickupJSON(ctx context.Context, queueName string, timeou
 	if !ok {
 		return nil, &OperationError{Operation: "pickup_payload_invalid_type", Queue: queueName, Err: errors.New("object_required")}
 	}
-	return &PickedMessage{GUID: message.GUID, Payload: objectPayload}, nil
+	return &PickedMessage{Receipt: message.Receipt, GUID: message.GUID, Payload: objectPayload}, nil
 }
 
-func (adapter *Adapter) Ack(ctx context.Context, queueName string, guid string) error {
-	if err := adapter.client.DeleteMessage(ctx, queueName, guid); err != nil {
+func (adapter *Adapter) Ack(ctx context.Context, queueName string, guid, receipt string) error {
+	if err := adapter.client.Acknowledge(ctx, queueName, guid, receipt); err != nil {
 		return &OperationError{Operation: "ack", Queue: queueName, GUID: guid, Err: err}
 	}
 	return nil

@@ -20,6 +20,7 @@ import (
 
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/contracts"
 	sqlitestate "github.com/EdwardSalkeld/chatting/go/handler/internal/state/sqlite"
+	"github.com/EdwardSalkeld/chatting/go/handler/internal/telegramhttp"
 )
 
 const Source = "im"
@@ -87,7 +88,7 @@ func New(config Config) (*Connector, error) {
 	}
 	client := config.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: config.RequestTimeout}
+		client = telegramhttp.NewClient(config.RequestTimeout)
 	}
 	now := config.Now
 	if now == nil {
