@@ -32,7 +32,7 @@ jobs:
       - name: Check gofmt
         working-directory: go/handler
         run: |
-          files="$(gofmt -l .)"
+          files="$(find . -path ./vendor -prune -o -type f -name '*.go' -print0 | xargs -0 -r gofmt -l)"
           if [ -n "$files" ]; then
             echo "Go files need gofmt:"
             echo "$files"

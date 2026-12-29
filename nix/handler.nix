@@ -9,7 +9,8 @@ buildGoModule {
   pname = "chatting-handler";
   inherit src version;
   modRoot = "go/handler";
-  vendorHash = "sha256-XMKPCvf/qan33yZdZGaDpR+5P33rPrS3M6IVaTtwNVU=";
+  # Dependabot updates Go's checked-in vendor directory along with go.mod.
+  vendorHash = null;
   subPackages = [ "cmd/chatting-handler" ];
   ldflags = [ "-X main.version=${version}+${revision}" ];
   checkPhase = ''
