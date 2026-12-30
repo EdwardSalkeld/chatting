@@ -86,6 +86,8 @@ func (connector CandidateConnector) instructions(candidate Candidate) string {
    - blocked: something specific prevents a decision, such as evidence that cannot be read. Say what in "reason". Do not use this for ordinary uncertainty.
    HTTP 200 means done and 202 means accepted, with the handler finishing it. On 409, read the evidence again. On 503, retry the same file.
 
-Change the ledger only through this endpoint. The handler reports changes and blockers to the owner, so do not send a message yourself and do not ask the owner to review the candidate.`,
+Change the ledger only through this endpoint. The handler reports changes and blockers to the owner, so do not send a message yourself and do not ask the owner to review the candidate.
+
+Your final response may be delivered to the owner automatically. If a response is required, make it understandable without this task's internal context: name the merchant, describe each purchase and its amount, state whether they were kept separate or combined, and briefly explain why. Never identify the purchases only by candidate or entry numbers, or use phrases such as "resolved as distinct". For example: "Kept the two Example Shop purchases separate: £20 for tea and £35 for coffee had different order numbers."`,
 		candidate.ID, api, connector.BaseURL)
 }
