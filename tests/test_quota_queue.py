@@ -59,6 +59,21 @@ class QuotaQueueTests(unittest.TestCase):
             self.store.claim_next_inbox_task().task_message.task_id, first.task_id
         )
 
+    def test_waiting_task_can_be_discarded_but_running_task_cannot(self):
+        running, waiting = _telegram_task(93), _telegram_task(94)
+        self.store.stage_inbox_task(running)
+        self.store.stage_inbox_task(waiting)
+        self.store.claim_next_inbox_task()
+        self.assertFalse(self.store.discard_interrupted_quota_task(running.task_id))
+        self.assertTrue(self.store.discard_interrupted_quota_task(waiting.task_id))
+        events = self.store.list_replayable_egress_outbox_events()
+        self.assertEqual(
+            [(e.task_id, e.event_kind) for e in events],
+            [(waiting.task_id, "completion")],
+        )
+        self.store.finish_inbox_task(parent_task_id=running.task_id)
+        self.assertIsNone(self.store.claim_next_inbox_task())
+
     def test_task_that_is_always_interrupted_stops_and_says_so(self):
         task, later = _telegram_task(91), _telegram_task(92)
         self.store.stage_inbox_task(task)

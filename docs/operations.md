@@ -82,8 +82,9 @@ and says so in the conversation. Live supervisors retain their claims across a
 manager restart, and delivered bundles finish closing without another model call.
 
 `GET /api/quota-interrupted` on the worker activity server lists tasks in the
-moment between interruption and retry. Its `/resume` and `/discard` actions are
-no longer part of normal operation.
+moment between interruption and retry. To drop unwanted work, POST to
+`/api/quota-interrupted/<URL-encoded-task-id>/discard`. This also works for a task
+that is waiting to run, and tells the handler that the task is closed.
 
 #### Speculative quota work
 

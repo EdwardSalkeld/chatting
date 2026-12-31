@@ -476,11 +476,12 @@ class SQLiteStateStore:
             ]
 
     def discard_interrupted_quota_task(self, task_id: str) -> bool:
+        """Close an interrupted or still waiting task without running it."""
         now = format_utc(datetime.now(timezone.utc))
         with self._transaction() as connection:
             connection.execute("BEGIN IMMEDIATE")
             updated = connection.execute(
-                "UPDATE worker_inbox SET state='completed', updated_at=? WHERE task_id=? AND state='quota_interrupted' AND lease_owner IS NULL",
+                "UPDATE worker_inbox SET state='completed', updated_at=? WHERE task_id=? AND state IN ('quota_interrupted', 'pending') AND lease_owner IS NULL",
                 (now, task_id),
             )
             if updated.rowcount:
