@@ -532,7 +532,11 @@ func writeAttachment(
 	}
 	// The handler may have a restrictive umask and run as a different user.
 	for _, dir := range []string{safeUID, relDir} {
-		if err := root.Chmod(dir, 0o750|os.ModeSetgid); err != nil {
+		info, err := root.Stat(dir)
+		if err != nil {
+			return contracts.AttachmentRef{}, err
+		}
+		if err := root.Chmod(dir, 0o750|(info.Mode()&os.ModeSetgid)); err != nil {
 			return contracts.AttachmentRef{}, err
 		}
 	}

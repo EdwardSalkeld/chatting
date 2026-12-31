@@ -103,9 +103,6 @@ func TestRetrieveAttachmentAccessible(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(c.attachmentDir, 0750|os.ModeSetgid); err != nil {
-		t.Fatal(err)
-	}
 	mux := http.NewServeMux()
 	RegisterRetrieveRoute(mux, c)
 	w := httptest.NewRecorder()
@@ -135,7 +132,7 @@ func TestRetrieveAttachmentAccessible(t *testing.T) {
 	}
 	for dir := filepath.Dir(u.Path); dir != c.attachmentDir; dir = filepath.Dir(dir) {
 		info, err := os.Stat(dir)
-		if err != nil || info.Mode().Perm() != 0750 || info.Mode()&os.ModeSetgid == 0 {
+		if err != nil || info.Mode().Perm() != 0750 {
 			t.Fatalf("directory mode=%v err=%v", info, err)
 		}
 	}

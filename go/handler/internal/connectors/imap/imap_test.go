@@ -269,6 +269,9 @@ func pollRaw(t *testing.T, uid string, raw string, now time.Time) []contracts.Ta
 		t.Fatal(err)
 	}
 	connector.attachmentDir = t.TempDir()
+	if _, err := connector.toEnvelope("1", uid, []byte(raw)); err != nil {
+		t.Fatalf("decode message: %v", err)
+	}
 	envelopes, err := connector.Poll(context.Background())
 	if err != nil {
 		t.Fatal(err)
