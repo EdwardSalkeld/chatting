@@ -259,7 +259,7 @@ func (service *Service) Cycle(ctx context.Context) error {
 		service.Folders.Forget()
 		return err
 	}
-	if _, err := service.Store.db.ExecContext(ctx, `UPDATE inbox_effects SET data=json_set(data,'$.status',CASE WHEN json_extract(data,'$.kind') IN ('ledger','file','linear') THEN 'pending' ELSE 'uncertain' END,'$.note','interrupted before durable receipt') WHERE json_extract(data,'$.status')='inflight'`); err != nil {
+	if _, err := service.Store.db.ExecContext(ctx, `UPDATE inbox_effects SET data=json_set(data,'$.status','pending','$.note','interrupted before durable receipt') WHERE json_extract(data,'$.status')='inflight'`); err != nil {
 		return err
 	}
 	for _, queue := range []string{TasksQueue, ResultsQueue, DeadQueue} {
@@ -821,19 +821,21 @@ const (
 	effectRetryPause  = 60
 )
 
-// retryLater returns effect to the pending queue, or reports false once it has
-// been failing for the whole retry window and needs a person to look at it.
-func (service *Service) retryLater(effect *Effect) bool {
+// retryOrDrop schedules another attempt, or gives up once effect has been
+// failing for the whole window. A repeated Telegram notice after an unclear
+// failure is better than leaving a person to work out whether it arrived.
+func (service *Service) retryOrDrop(effect *Effect) error {
 	now := service.Now().Unix()
 	if effect.RetryUntil == 0 {
 		effect.RetryUntil = now + effectRetryWindow
 	}
 	if now >= effect.RetryUntil {
-		return false
+		effect.Status, effect.Note = "failed", "still failing after an hour; dropped"
+		log.Printf("personal_inbox_effect_dropped id=%s kind=%s", effect.ID, effect.Kind)
+		return errors.New("personal inbox effect dropped after an hour of failures")
 	}
-	effect.Status, effect.RetryAt = "pending", now+effectRetryPause
-	effect.Note = "failed without a duplicate risk; will retry"
-	return true
+	effect.Status, effect.Note, effect.RetryAt = "pending", "failed; will retry", now+effectRetryPause
+	return errors.New("personal inbox effect failed; will retry")
 }
 
 func (service *Service) perform(ctx context.Context) error {
@@ -864,25 +866,20 @@ func (service *Service) perform(ctx context.Context) error {
 		}
 		receipt, err := service.Performer.Perform(ctx, effect)
 		if errors.Is(err, errLedgerRejected) && effect.Kind == "ledger" {
-			effect.Status = "uncertain"
-			effect.Note = "ledger rejected event; inspect before resolving"
+			effect.Status = "failed"
+			effect.Note = "ledger rejected event"
 			failures = append(failures, errors.New("ledger event rejected"))
 		} else if err != nil && effect.Kind == "ledger" {
 			effect.Status = "pending"
 			effect.Note = "ledger delivery failed; will retry"
 			failures = append(failures, errors.New("ledger delivery failed"))
-		} else if err != nil && errors.Is(err, errSafeToRepeat) && service.retryLater(&effect) {
-			failures = append(failures, errors.New("personal inbox effect failed; will retry"))
 		} else if err != nil {
-			effect.Status = "uncertain"
-			effect.Note = "external outcome unknown; inspect destination before resolving"
-			log.Printf("personal_inbox_effect_uncertain id=%s kind=%s", effect.ID, effect.Kind)
-			failures = append(failures, errors.New("personal inbox effect outcome uncertain"))
+			failures = append(failures, service.retryOrDrop(&effect))
 		} else {
 			effect.Status = "done"
 			effect.Receipt = receipt
 		}
-		// Failure here leaves inflight durable. Startup converts it to uncertain.
+		// Failure here leaves inflight durable. The next cycle runs it again.
 		if effect.Kind == "ledger" && (err == nil || errors.Is(err, errLedgerRejected)) {
 			if err := service.Store.saveLedgerReceipt(ctx, effect, service.Config.LedgerTarget, service.candidateTime()); err != nil {
 				return err

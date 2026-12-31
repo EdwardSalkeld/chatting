@@ -280,7 +280,7 @@ func (store *Store) saveLedgerReceipt(ctx context.Context, effect Effect, target
 	fields := payload.Fields
 	body := "Sent to spend ledger"
 	if effect.Status != "done" {
-		body = "Spend ledger rejected an email; review required"
+		body = "The spend ledger refused this expense, so it was not recorded"
 	}
 	if fields.Merchant != "" {
 		body += "\nMerchant: " + fields.Merchant

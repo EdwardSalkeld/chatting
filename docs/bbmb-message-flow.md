@@ -70,8 +70,8 @@ publication. The handler records routing and local files before publish, then
 marks the source seen and advances its checkpoint after confirmation. Retrying
 an uncertain publish reuses the envelope and task IDs. Mail ingestion similarly
 commits mail before advancing its mailbox cursor. Neither a model call nor a
-remote effect can be committed atomically with BBMB. Inspect uncertain effects
-before retrying. See [quota recovery](operations.md)
+remote effect can be committed atomically with BBMB, so a retry can occasionally
+repeat one. See [quota recovery](operations.md)
 and the egress protocol below.
 
 ### Upgrade and rollback

@@ -310,7 +310,7 @@ func (sender *TelegramMessageSender) postMultipart(ctx context.Context, method s
 }
 
 func (sender *TelegramMessageSender) do(request *http.Request) (telegramAPIResponse, error) {
-	response, err := DoTrackingConnection(sender.client, request)
+	response, err := doTrackingConnection(sender.client, request)
 	if err != nil {
 		return telegramAPIResponse{}, err
 	}
@@ -431,7 +431,7 @@ func telegramAPIMethodForAttachment(filePath string) string {
 // never reached or explicitly refused for now (rate limit or server error).
 func telegramFailure(prefix string, response telegramAPIResponse, cause error) error {
 	err := errors.New(describeTelegramResponseError(prefix, response))
-	if IsNotSent(cause) || response.ErrorCode == http.StatusTooManyRequests || response.ErrorCode >= 500 {
+	if isNotSent(cause) || response.ErrorCode == http.StatusTooManyRequests || response.ErrorCode >= 500 {
 		return notSentError{err}
 	}
 	return err

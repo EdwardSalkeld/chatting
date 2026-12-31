@@ -16,15 +16,14 @@ type notSentError struct{ error }
 
 func (err notSentError) Unwrap() error { return err.error }
 
-// IsNotSent reports whether err certainly left the message unsent.
-func IsNotSent(err error) bool {
+func isNotSent(err error) bool {
 	var target notSentError
 	return errors.As(err, &target)
 }
 
-// DoTrackingConnection sends request and marks the error as not sent when no
+// doTrackingConnection sends request and marks the error as not sent when no
 // connection was ever obtained (DNS, connect or TLS failure).
-func DoTrackingConnection(client *http.Client, request *http.Request) (*http.Response, error) {
+func doTrackingConnection(client *http.Client, request *http.Request) (*http.Response, error) {
 	var connected atomic.Bool
 	trace := &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }}
 	response, err := client.Do(request.WithContext(httptrace.WithClientTrace(request.Context(), trace)))

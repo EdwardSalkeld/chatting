@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -26,7 +24,7 @@ func insertEffect(t *testing.T, service *Service, effect Effect) {
 	}
 }
 
-func TestSafeFailuresRetryForAnHourThenAskForHelp(t *testing.T) {
+func TestFailuresRetryForAnHourThenStop(t *testing.T) {
 	for _, recovers := range []bool{true, false} {
 		service, _, _, _ := fixture(t)
 		ctx := context.Background()
@@ -38,7 +36,7 @@ func TestSafeFailuresRetryForAnHourThenAskForHelp(t *testing.T) {
 			if recovers && calls == 3 {
 				return "receipt", nil
 			}
-			return "", safeToRepeat(errors.New("unreachable"))
+			return "", errors.New("outcome unknown")
 		})
 		insertEffect(t, service, Effect{ID: "e", Kind: "telegram", Status: "pending"})
 		status := func() string {
@@ -61,13 +59,13 @@ func TestSafeFailuresRetryForAnHourThenAskForHelp(t *testing.T) {
 		if recovers && (status() != "done" || calls != 3) {
 			t.Fatalf("status=%s calls=%d", status(), calls)
 		}
-		if !recovers && (status() != "uncertain" || now.Sub(start) != time.Hour) {
+		if !recovers && (status() != "failed" || now.Sub(start) != time.Hour) {
 			t.Fatalf("status=%s after %s", status(), now.Sub(start))
 		}
 	}
 }
 
-func TestInterruptedEffectsResumeOnlyWhenRepeatingIsHarmless(t *testing.T) {
+func TestInterruptedEffectsResume(t *testing.T) {
 	service, _, _, _ := fixture(t)
 	ctx := context.Background()
 	service.Config.DryRun = true
@@ -82,47 +80,28 @@ func TestInterruptedEffectsResumeOnlyWhenRepeatingIsHarmless(t *testing.T) {
 		t.Fatalf("%+v %v", effects, err)
 	}
 	for _, effect := range effects {
-		want := map[string]string{"file": "pending", "linear": "pending", "telegram": "uncertain"}[effect.ID]
-		if effect.Status != want {
-			t.Errorf("%s = %s, want %s", effect.ID, effect.Status, want)
+		if effect.Status != "pending" {
+			t.Errorf("%s = %s", effect.ID, effect.Status)
 		}
 	}
 }
 
-func TestPerformerMarksOnlyDuplicateFreeFailuresAsSafe(t *testing.T) {
-	service, mail, _, _ := fixture(t)
-	var status atomic.Int64
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if status.Load() == 0 {
-			panic(http.ErrAbortHandler)
-		}
-		w.WriteHeader(int(status.Load()))
-	}))
-	defer server.Close()
-	telegram := Effect{Kind: "telegram", Target: "actions", Body: "hi"}
-	perform := func(base string, effect Effect) bool {
-		performer := &HandlerPerformer{Config: service.Config, Mail: mail, Folders: service.Folders,
-			HTTP: server.Client(), TelegramBase: base, LinearURL: base}
-		_, err := performer.Perform(context.Background(), effect)
-		if err == nil {
-			t.Fatal("expected failure")
-		}
-		return errors.Is(err, errSafeToRepeat)
+func TestReopeningClosesEffectsOnceHeldForAPerson(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "inbox.db")
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for code, want := range map[int64]bool{429: true, 400: false, 502: false, 0: false} {
-		status.Store(code)
-		if perform(server.URL, telegram) != want {
-			t.Errorf("telegram status %d: safe = %v", code, !want)
-		}
+	insertEffect(t, &Service{Store: store}, Effect{ID: "old", Kind: "telegram", Status: "uncertain"})
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
 	}
-	status.Store(0)
-	if !perform(server.URL, Effect{ID: "e", Kind: "linear", Target: "team", Body: "title"}) {
-		t.Error("linear creation should be repeatable")
+	if store, err = Open(path); err != nil {
+		t.Fatal(err)
 	}
-	if perform(server.URL, Effect{Kind: "telegram", Target: "attacker"}) {
-		t.Error("an unapproved destination must not be retried")
-	}
-	if !perform("http://127.0.0.1:1", telegram) {
-		t.Error("unreachable telegram should be retried")
+	defer store.Close()
+	effects, err := store.effects(context.Background(), "id='old'")
+	if err != nil || len(effects) != 1 || effects[0].Status != "failed" {
+		t.Fatalf("%+v %v", effects, err)
 	}
 }
