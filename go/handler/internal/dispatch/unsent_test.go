@@ -97,8 +97,8 @@ func TestSMTPOnlyRetriesWhatWasCertainlyNotSent(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = sender.Send(context.Background(), "b@example.com", "hi", nil)
-			if (err != nil) != test.failed || isNotSent(err) != test.notSent {
-				t.Fatalf("err = %v, not sent = %v", err, isNotSent(err))
+			if (err != nil) != test.failed || IsNotSent(err) != test.notSent {
+				t.Fatalf("err = %v, not sent = %v", err, IsNotSent(err))
 			}
 		})
 	}

@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	sending "github.com/EdwardSalkeld/chatting/go/handler/internal/dispatch"
 )
 
 type HandlerPerformer struct {
@@ -22,6 +24,14 @@ type HandlerPerformer struct {
 	LinearKey     string
 	LinearURL     string
 	LedgerToken   string
+}
+
+// errSafeToRepeat marks a failure that can be retried without a duplicate:
+// either nothing was sent, or repeating the operation has no further effect.
+var errSafeToRepeat = errors.New("safe to repeat")
+
+func safeToRepeat(err error) error {
+	return fmt.Errorf("%w: %w", errSafeToRepeat, err)
 }
 
 var errLedgerRejected = errors.New("ledger rejected event; review required")
@@ -68,11 +78,17 @@ func (performer *HandlerPerformer) post(ctx context.Context, endpoint string, va
 	if authorization != "" {
 		request.Header.Set("Authorization", authorization)
 	}
-	response, err := performer.HTTP.Do(request)
+	response, err := sending.DoTrackingConnection(performer.HTTP, request)
+	if sending.IsNotSent(err) {
+		return safeToRepeat(errors.New("external service unreachable"))
+	}
 	if err != nil {
 		return errors.New("external request outcome unknown")
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusTooManyRequests {
+		return safeToRepeat(errors.New("external service rate limited"))
+	}
 	if response.StatusCode != http.StatusOK {
 		return errors.New("external request rejected; reconcile before retry")
 	}
@@ -122,12 +138,13 @@ func (performer *HandlerPerformer) Perform(ctx context.Context, effect Effect) (
 			// The operator may have just created it; drop the cached list so
 			// the next attempt sees it.
 			performer.Folders.Forget()
-			return "", errors.New("mailbox destination unavailable")
+			return "", safeToRepeat(errors.New("mailbox destination unavailable"))
 		}
 		// One atomic set: the move and the read flag cannot half-apply, so
 		// there is no ordering to enforce between them.
 		if err := performer.Mail.File(ctx, effect.MessageID, mailbox, performer.Config.MarksRead(effect.Category)); err != nil {
-			return "", errors.New("mailbox operation outcome unknown")
+			// Filing the same message in the same folder twice changes nothing.
+			return "", safeToRepeat(errors.New("mailbox operation outcome unknown"))
 		}
 		return "filed:" + mailbox, nil
 	}
@@ -172,7 +189,8 @@ func (performer *HandlerPerformer) linear(ctx context.Context, effect Effect) (s
 	}
 	err := performer.post(ctx, performer.LinearURL, map[string]any{"query": "mutation($input:IssueCreateInput!){issueCreate(input:$input){success issue{id url}}}", "variables": map[string]any{"input": input}}, performer.LinearKey, &created)
 	if err != nil {
-		return "", err
+		// The stable issue ID makes a repeated creation harmless.
+		return "", safeToRepeat(err)
 	}
 	if len(created.Errors) > 0 || !created.Data.Create.Success || created.Data.Create.Issue == nil || created.Data.Create.Issue.ID != id {
 		// The issue may exist already, from this UUID's earlier attempt or from
