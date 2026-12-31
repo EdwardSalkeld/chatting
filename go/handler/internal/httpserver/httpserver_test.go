@@ -58,3 +58,55 @@ func TestServerLetsSlowHandlerFinish(t *testing.T) {
 		t.Fatalf("body = %q %v", body, err)
 	}
 }
+
+func TestCloseWaitsForRequestInProgress(t *testing.T) {
+	started, finished := make(chan struct{}), make(chan struct{})
+	server, err := Start("127.0.0.1", 0, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(started)
+		time.Sleep(200 * time.Millisecond)
+		close(finished)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		if response, err := http.Get("http://" + server.Addr()); err == nil {
+			response.Body.Close()
+		}
+	}()
+	<-started
+	if err := server.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	default:
+		t.Fatal("closed before the request finished")
+	}
+}
+
+func TestCloseGivesUpOnStuckRequest(t *testing.T) {
+	previous := closeGrace
+	closeGrace = 50 * time.Millisecond
+	t.Cleanup(func() { closeGrace = previous })
+	started, release := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	server, err := Start("127.0.0.1", 0, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(started)
+		<-release
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		if response, err := http.Get("http://" + server.Addr()); err == nil {
+			response.Body.Close()
+		}
+	}()
+	<-started
+	begun := time.Now()
+	_ = server.Close()
+	if elapsed := time.Since(begun); elapsed > 2*time.Second {
+		t.Fatalf("close took %s", elapsed)
+	}
+}

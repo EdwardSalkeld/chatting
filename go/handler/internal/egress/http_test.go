@@ -2,6 +2,7 @@ package egress
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -112,5 +113,45 @@ func TestSubmitEndpointDropsInvalidJSON(t *testing.T) {
 	}
 	if response := decodeSubmit(t, recorder); response.Reason != "invalid_payload" {
 		t.Fatalf("response = %#v", response)
+	}
+}
+
+// hangUpDispatcher sends successfully just as the caller disconnects.
+type hangUpDispatcher struct {
+	hangUp context.CancelFunc
+	sends  int
+	ctxErr error
+}
+
+func (dispatcher *hangUpDispatcher) Dispatch(ctx context.Context, message contracts.OutboundMessage, _ contracts.TaskEnvelope) (*contracts.OutboundMessage, error) {
+	dispatcher.sends++
+	dispatcher.hangUp()
+	dispatcher.ctxErr = ctx.Err()
+	return &message, nil
+}
+
+func TestCallerHangingUpDoesNotCancelTheSend(t *testing.T) {
+	task := testTaskMessage(t)
+	state := newFakeState()
+	state.addTask(task)
+	ctx, cancel := context.WithCancel(t.Context())
+	dispatcher := &hangUpDispatcher{hangUp: cancel}
+	engine, err := New(state, dispatcher, Config{AllowedChannels: []string{"email"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(testEgressMessage(t, task, nil, "evt:http:hangup", "incremental"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	RegisterHTTPRoutes(mux, engine, nil)
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, EgressRoutePath, bytes.NewReader(raw))
+	mux.ServeHTTP(httptest.NewRecorder(), request)
+	if dispatcher.ctxErr != nil {
+		t.Fatalf("send was cancelled: %v", dispatcher.ctxErr)
+	}
+	if response := decodeSubmit(t, submitEgress(t, engine, http.MethodPost, raw)); response.Status != StatusDeduped || dispatcher.sends != 1 {
+		t.Fatalf("retry = %#v sends = %d", response, dispatcher.sends)
 	}
 }

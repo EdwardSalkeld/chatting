@@ -1,10 +1,12 @@
 package egress
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/httpserver"
 )
@@ -16,6 +18,9 @@ const EgressRoutePath = "/egress"
 // by URI, never inline bytes, so a reply payload is small; this is a guard, not
 // a real limit.
 const maxEgressBodyBytes = 5 << 20
+
+// handleTimeout is a backstop; each sender already bounds its own calls.
+const handleTimeout = 2 * time.Minute
 
 type submitResponse struct {
 	Status   string         `json:"status"`
@@ -45,7 +50,11 @@ func RegisterHTTPRoutes(mux *http.ServeMux, engine *Engine, onResult func(Result
 			writeSubmitJSON(writer, http.StatusBadRequest, submitResponse{Status: "error", Reason: "read body: " + err.Error()})
 			return
 		}
-		result, err := engine.HandleRaw(request.Context(), raw)
+		// A send already under way must finish and be recorded even if the
+		// caller gives up waiting, or its retry would send the message again.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), handleTimeout)
+		defer cancel()
+		result, err := engine.HandleRaw(ctx, raw)
 		if err != nil {
 			// Infrastructure/state error: the send did not happen and the caller
 			// should retry.
