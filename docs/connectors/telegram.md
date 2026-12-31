@@ -157,5 +157,11 @@ unrelated failures. Explicit legacy Markdown/MarkdownV2 sender configurations
 retain their escaped literal-text behavior; the application uses the default
 HTML renderer.
 
+Replies over Telegram's 4096-character limit are sent as several messages, split
+between paragraphs, lines or words. A caption over 1024 characters is sent as
+ordinary text after the attachment. The returned `message_id` is the first text
+message's. If one part fails, later parts are not sent and delivery is reported
+as failed.
+
 Telegram's supported formatting is documented at
 https://core.telegram.org/bots/api#formatting-options.

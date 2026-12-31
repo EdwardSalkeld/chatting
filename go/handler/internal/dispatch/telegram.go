@@ -118,15 +118,23 @@ func (sender *TelegramMessageSender) SendWithResult(ctx context.Context, target 
 	if topicID != nil {
 		payload["message_thread_id"] = fmt.Sprint(*topicID)
 	}
+	captioned := false
 	if message.Body != nil {
-		payload["caption"] = renderTelegramMarkdown(*message.Body)
-		payload["parse_mode"] = telegramParseMode
+		caption := renderTelegramMarkdown(*message.Body)
+		if captioned = telegramVisibleLength(caption) <= telegramCaptionLimit; captioned {
+			payload["caption"] = caption
+			payload["parse_mode"] = telegramParseMode
+		}
 	}
 	response, err := sender.postMultipart(ctx, method, payload, fileField, fileName, file)
 	if err == nil && response.OK {
+		if message.Body != nil && !captioned {
+			// Too long for a caption: follow the file with ordinary messages.
+			return sender.sendText(ctx, target, *message.Body, topicID)
+		}
 		return telegramSendResult(response)
 	}
-	if err == nil && message.Body != nil && isTelegramParseModeError(response) {
+	if err == nil && captioned && isTelegramParseModeError(response) {
 		fallback := map[string]string{"chat_id": target, "caption": *message.Body}
 		if topicID != nil {
 			fallback["message_thread_id"] = fmt.Sprint(*topicID)
@@ -180,11 +188,26 @@ func (sender *TelegramMessageSender) CreateForumTopic(ctx context.Context, chatI
 	return result.TopicID, false, nil
 }
 
+// sendText sends body in as many messages as Telegram's length limit requires
+// and returns the first one's result. A failure stops the remaining parts.
 func (sender *TelegramMessageSender) sendText(ctx context.Context, target string, body string, topicID *int64) (TelegramSendResult, error) {
-	normalizedBody := strings.ReplaceAll(body, "\r\n", "\n")
+	var first TelegramSendResult
+	for index, part := range splitTelegramText(strings.ReplaceAll(body, "\r\n", "\n")) {
+		result, err := sender.sendTextPart(ctx, target, part, topicID)
+		if err != nil {
+			return TelegramSendResult{}, err
+		}
+		if index == 0 {
+			first = result
+		}
+	}
+	return first, nil
+}
+
+func (sender *TelegramMessageSender) sendTextPart(ctx context.Context, target string, body string, topicID *int64) (TelegramSendResult, error) {
 	payload := map[string]any{
 		"chat_id":    target,
-		"text":       renderTelegramMarkdown(normalizedBody),
+		"text":       renderTelegramMarkdown(body),
 		"parse_mode": telegramParseMode,
 	}
 	if topicID != nil {
@@ -195,7 +218,7 @@ func (sender *TelegramMessageSender) sendText(ctx context.Context, target string
 		return telegramSendResult(response)
 	}
 	if err == nil && isTelegramParseModeError(response) {
-		fallback := map[string]any{"chat_id": target, "text": normalizedBody}
+		fallback := map[string]any{"chat_id": target, "text": body}
 		if topicID != nil {
 			fallback["message_thread_id"] = *topicID
 		}
