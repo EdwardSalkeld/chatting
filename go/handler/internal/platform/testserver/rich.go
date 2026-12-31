@@ -311,7 +311,7 @@ func seedRichInbox(ctx context.Context, inboxPath string, now time.Time, rng *ra
 		}
 	}
 	for index, effect := range []personalinbox.Effect{
-		{Kind: "file", Category: "news", Target: "Newsletters", Status: "uncertain", Note: "move timed out; mailbox state unknown"},
+		{Kind: "file", Category: "news", Target: "Newsletters", Status: "failed", Note: "still failing after an hour; dropped"},
 		{Kind: "telegram", Target: "-1002233445566", Body: "Inbox digest: 4 newsletters, 1 order.", Status: "pending"},
 		{Kind: "file", Category: "order", Target: "Orders", Status: "inflight"},
 		{Kind: "file", Category: "news", Target: "Newsletters", Status: "done", Receipt: "moved"},

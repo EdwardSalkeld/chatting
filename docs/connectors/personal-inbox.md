@@ -146,14 +146,14 @@ retried by the independent mail loop, without failing the ordinary handler.
 Invalid enabled configuration, an unavailable database, or a configured folder
 that does not exist or whose name is ambiguous all fail startup.
 
-Each effect is `pending`, `inflight`, `done`, `uncertain`, or `preview`. The
+Each effect is `pending`, `inflight`, `done`, `failed`, or `preview`. The
 handler commits `inflight` before calling a provider and saves its receipt
-afterwards. Failures that cannot cause a duplicate are retried every minute for
-an hour: filing, Linear creation, and Telegram messages that never reached
-Telegram or were rate limited. Interrupted filing and Linear calls resume too.
-Other interrupted calls and unknown outcomes become `uncertain`, as does
-anything still failing after the hour; they are **not blindly retried**. Other independent effects still
-proceed. Pending steps resume, while completed steps do not repeat.
+afterwards. Failed and interrupted effects run again: failures are retried every
+minute for an hour, then dropped as `failed` with a
+`personal_inbox_effect_dropped` log line. Nothing waits for a person. Ledger
+events have no time limit, because the ledger ignores repeats, but one it
+rejects is reported on Telegram and not retried. Other independent effects still
+proceed, and completed steps do not repeat.
 
 Filing is a single atomic `Email/set`: the move and the read flag cannot
 half-apply, so there is no ordering to enforce between them. The destination is
@@ -162,8 +162,8 @@ stops mail being filed into it even if the effect was planned while it was set.
 
 Linear issues use a stable client-supplied UUID, with lookup before creation.
 Retrying after a lost creation response can recover the existing issue rather
-than creating a second one. Telegram has no equivalent dedupe key: inspect the
-destination before explicitly resolving or retrying an uncertain send.
+than creating a second one. Telegram has no equivalent, so a notice
+may occasionally arrive twice after an unclear failure.
 
 ## Mailbox names
 
@@ -352,9 +352,8 @@ payment; the original evidence remains available for review.
 
 The handler durably freezes one event per message, with an identity derived
 from the account and message ID. It retries ambiguous network failures with
-the same event. A rejected event is held for reconciliation; a successful
-receipt and its Telegram notification are stored together. Telegram failures
-remain visible as uncertain effects rather than being silently discarded.
+the same event. A successful receipt or a rejection is stored together with its
+Telegram notification.
 For an order update, the extractor may return an explicit reference found in
 the message. The handler links it to a prior entry only for the same merchant,
 reference, amount and currency; refunds, cancellations and failed payments
@@ -440,13 +439,13 @@ stops pending filing into it, and adding one does not file mail that was
 already classified. Disabling the connector stops its ingestion, results and
 effect loop; the rest of the handler carries on.
 
-## Inspection and reconciliation
+## Inspection
 
 These routes exist only when the connector is enabled, on the existing
 **loopback egress/admin server**, not the metrics listener:
 
-- `GET /api/personal-inbox`: first 100 messages, their derived status, pending/
-  uncertain effects, effect counts, last successful cycle and last cycle error.
+- `GET /api/personal-inbox`: first 100 messages, their derived status, unfinished
+  effects, effect counts, last successful cycle and last cycle error.
   Pass `?after=<last message id>` to page through messages in ID order.
   `steps` reports the last success and last error of each cycle step (such as
   `results`, `ingest`, `publish`, `digest` and `perform`) separately. A mail
@@ -454,15 +453,10 @@ These routes exist only when the connector is enabled, on the existing
   to tell a dead workflow from one that is only failing to ingest.
 - `GET /api/personal-inbox/effects`: first 100 effects, including durable
   receipts and previews. Pass `?after=<last effect id>` for subsequent pages.
-- `POST /api/personal-inbox/resolve`: body with `id`, `outcome` (`done` or
-  `retry`), and a required reconciliation `note`. Only uncertain/interrupted
-  effects can be resolved. `done` acknowledges independently verified delivery;
-  `retry` explicitly permits another attempt. Save JSON to a file and use
-  `curl --data-binary @resolution.json` against the loopback URL.
 
 A message is `processed` only when its required effects are all done. Other
-statuses explain why it is unfinished: classification, processing, digest,
-review, reconciliation, or preview. Reviewing a classifier's uncertain decision
+statuses say what happened: classification, processing, digest, review, failed or
+preview. Reviewing a classifier's uncertain decision
 is currently manual; there is no reclassification editor.
 
 Mail with attachments, or whose body the server could not render, is held for

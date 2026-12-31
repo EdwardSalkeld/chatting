@@ -91,7 +91,7 @@ func (dispatcher Dispatcher) Dispatch(ctx context.Context, message contracts.Out
 			return nil, err
 		}
 		if err := dispatcher.EmailSender.Send(ctx, target, body, subject); err != nil {
-			return nil, MessageDispatchError{ReasonCode: "email_dispatch_failed", NotSent: IsNotSent(err)}
+			return nil, MessageDispatchError{ReasonCode: "email_dispatch_failed", NotSent: isNotSent(err)}
 		}
 		return &normalized, nil
 	case "telegram":
@@ -114,7 +114,7 @@ func (dispatcher Dispatcher) Dispatch(ctx context.Context, message contracts.Out
 		if sender, ok := dispatcher.TelegramSender.(telegramResultSender); ok {
 			result, err := sender.SendWithResult(ctx, target, normalized)
 			if err != nil {
-				return nil, MessageDispatchError{ReasonCode: telegramDispatchReasonCode(message, err), NotSent: IsNotSent(err)}
+				return nil, MessageDispatchError{ReasonCode: telegramDispatchReasonCode(message, err), NotSent: isNotSent(err)}
 			}
 			if normalized.Metadata == nil {
 				normalized.Metadata = map[string]any{}
@@ -127,7 +127,7 @@ func (dispatcher Dispatcher) Dispatch(ctx context.Context, message contracts.Out
 			return &normalized, nil
 		}
 		if err := dispatcher.TelegramSender.Send(ctx, target, normalized); err != nil {
-			return nil, MessageDispatchError{ReasonCode: telegramDispatchReasonCode(message, err), NotSent: IsNotSent(err)}
+			return nil, MessageDispatchError{ReasonCode: telegramDispatchReasonCode(message, err), NotSent: isNotSent(err)}
 		}
 		return &normalized, nil
 	case "telegram_reaction":
@@ -142,7 +142,7 @@ func (dispatcher Dispatcher) Dispatch(ctx context.Context, message contracts.Out
 			return nil, MessageDispatchError{ReasonCode: "telegram_dispatch_failed"}
 		}
 		if err := dispatcher.TelegramSender.React(ctx, target, messageID, *message.Body); err != nil {
-			return nil, MessageDispatchError{ReasonCode: telegramDispatchReasonCode(message, err), NotSent: IsNotSent(err)}
+			return nil, MessageDispatchError{ReasonCode: telegramDispatchReasonCode(message, err), NotSent: isNotSent(err)}
 		}
 		return &normalized, nil
 	case "github":
@@ -153,7 +153,7 @@ func (dispatcher Dispatcher) Dispatch(ctx context.Context, message contracts.Out
 			return nil, MessageDispatchError{ReasonCode: "github_dispatch_failed"}
 		}
 		if err := dispatcher.GitHubSender.Send(ctx, target, *message.Body); err != nil {
-			return nil, MessageDispatchError{ReasonCode: "github_dispatch_failed", NotSent: IsNotSent(err)}
+			return nil, MessageDispatchError{ReasonCode: "github_dispatch_failed", NotSent: isNotSent(err)}
 		}
 		return &normalized, nil
 	default:

@@ -498,7 +498,7 @@ func TestDryRunPreviewsAndRejectsInvalidResults(t *testing.T) {
 	}
 }
 
-func TestUncertainEffectIsHeldAndReportedUnhealthy(t *testing.T) {
+func TestFailedEffectIsRetriedAndReportedUnhealthy(t *testing.T) {
 	service, _, broker, performer := fixture(t)
 	ctx := context.Background()
 	performer.failKind = "telegram"
@@ -507,10 +507,10 @@ func TestUncertainEffectIsHeldAndReportedUnhealthy(t *testing.T) {
 	}
 	broker.result("Stm4", Classification{Category: "order", Summary: "Order", Confidence: .99})
 	if err := service.Cycle(ctx); err == nil {
-		t.Fatal("expected uncertain delivery to surface")
+		t.Fatal("expected failed delivery to surface")
 	}
 	effects, _ := service.Store.effects(ctx, "json_extract(data,'$.kind')='telegram'")
-	if len(effects) != 1 || effects[0].Status != "uncertain" {
+	if len(effects) != 1 || effects[0].Status != "pending" {
 		t.Fatalf("%+v", effects)
 	}
 	health, err := service.Store.stepHealth(ctx)

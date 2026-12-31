@@ -49,12 +49,12 @@ func (store *Store) messageViews(ctx context.Context, after string) ([]MessageVi
 			statuses[effect.Status] = true
 		}
 		switch {
-		case statuses["uncertain"] || statuses["inflight"]:
-			view.Status = "needs_reconciliation"
 		case statuses["preview"]:
 			view.Status = "preview"
-		case statuses["pending"]:
+		case statuses["pending"] || statuses["inflight"]:
 			view.Status = "processing"
+		case statuses["failed"]:
+			view.Status = "failed"
 		case view.Classification.Category == "review":
 			view.Status = "needs_review"
 		case view.Classification.Category == "news" && view.DigestID == "":
