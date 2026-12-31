@@ -129,6 +129,9 @@ func New(config Config) (*Connector, error) {
 	if attachmentDir == "" {
 		attachmentDir = filepath.Join(os.TempDir(), "chatting-email-attachments")
 	}
+	if !filepath.IsAbs(attachmentDir) {
+		return nil, errors.New("attachment directory must be absolute")
+	}
 	return &Connector{
 		config:        config,
 		clientFactory: factory,
@@ -206,6 +209,7 @@ func (connector *Connector) Poll(ctx context.Context) (envelopes []contracts.Tas
 		return nil, err
 	}
 	envelopes = make([]contracts.TaskEnvelope, 0, len(uids))
+	var decodeErr error
 	for _, uid := range uids {
 		if !validUID(uid) {
 			return envelopes, errors.New("imap_invalid_uid")
@@ -221,12 +225,12 @@ func (connector *Connector) Poll(ctx context.Context) (envelopes []contracts.Tas
 		}
 		envelope, err := connector.toEnvelope(validity, uid, raw)
 		if err != nil {
-			log.Print("IMAP message skipped: stage=decode kind=invalid_message")
+			decodeErr = err
 			continue
 		}
 		envelopes = append(envelopes, envelope)
 	}
-	return envelopes, nil
+	return envelopes, decodeErr
 }
 
 func validUID(value string) bool {
@@ -316,7 +320,10 @@ func (connector *Connector) toEnvelope(validity, uid string, raw []byte) (contra
 	if subject == "" {
 		subject = "(no subject)"
 	}
-	body, attachments := extractMessageContent(parsed, connector.mailboxKey()+"-"+validity+"-"+uid, connector.attachmentDir)
+	body, attachments, err := extractMessageContent(parsed, connector.mailboxKey()+"-"+validity+"-"+uid, connector.attachmentDir)
+	if err != nil {
+		return contracts.TaskEnvelope{}, err
+	}
 	receivedAt := parseReceivedAt(parsed.Header.Get("Date"), connector.now())
 	eventID := "email:" + connector.mailboxKey() + ":" + validity + ":" + uid
 	var actor *string
@@ -364,18 +371,22 @@ type extractedContent struct {
 	plainTexts  []string
 	htmlTexts   []string
 	attachments []contracts.AttachmentRef
+	err         error
 }
 
-func extractMessageContent(message *mail.Message, uid string, attachmentDir string) (string, []contracts.AttachmentRef) {
+func extractMessageContent(message *mail.Message, uid string, attachmentDir string) (string, []contracts.AttachmentRef, error) {
 	content := extractedContent{}
 	attachmentIndex := 0
 	extractEntityContent(message.Header, message.Body, uid, attachmentDir, &attachmentIndex, &content)
+	if content.err != nil {
+		return "", nil, content.err
+	}
 	for _, candidate := range append(content.plainTexts, content.htmlTexts...) {
 		if strings.TrimSpace(candidate) != "" {
-			return strings.TrimSpace(candidate), content.attachments
+			return strings.TrimSpace(candidate), content.attachments, nil
 		}
 	}
-	return "(empty body)", content.attachments
+	return "(empty body)", content.attachments, nil
 }
 
 func extractEntityContent(
@@ -386,6 +397,9 @@ func extractEntityContent(
 	attachmentIndex *int,
 	content *extractedContent,
 ) {
+	if content.err != nil {
+		return
+	}
 	mediaType, params, err := mime.ParseMediaType(header.Get("Content-Type"))
 	if err != nil {
 		mediaType = "text/plain"
@@ -396,6 +410,7 @@ func extractEntityContent(
 	if strings.HasPrefix(mediaType, "multipart/") {
 		boundary := params["boundary"]
 		if strings.TrimSpace(boundary) == "" {
+			content.err = errors.New("imap_missing_mime_boundary")
 			return
 		}
 		multiReader := multipart.NewReader(reader, boundary)
@@ -405,6 +420,7 @@ func extractEntityContent(
 				return
 			}
 			if err != nil {
+				content.err = err
 				return
 			}
 			extractEntityContent(part.Header, part, uid, attachmentDir, attachmentIndex, content)
@@ -412,12 +428,18 @@ func extractEntityContent(
 	}
 
 	if mediaType == "message/rfc822" {
-		raw := readDecodedBody(header, reader)
+		raw, err := decodeBody(header, reader)
+		if err != nil {
+			content.err = err
+			return
+		}
 		if len(raw) == 0 {
+			content.err = errors.New("imap_empty_nested_message")
 			return
 		}
 		nested, err := mail.ReadMessage(bytes.NewReader(raw))
 		if err != nil {
+			content.err = err
 			return
 		}
 		extractEntityContent(nested.Header, nested.Body, uid, attachmentDir, attachmentIndex, content)
@@ -434,13 +456,15 @@ func extractEntityContent(
 		filename = decodeHeader(filename)
 	}
 	if disposition == "attachment" || filename != "" {
-		payload := readDecodedBody(header, reader)
-		if len(payload) == 0 {
+		payload, err := decodeBody(header, reader)
+		if err != nil {
+			content.err = err
 			return
 		}
 		*attachmentIndex = *attachmentIndex + 1
 		ref, err := writeAttachment(payload, uid, attachmentDir, filename, mediaType, *attachmentIndex)
 		if err != nil {
+			content.err = err
 			return
 		}
 		content.attachments = append(content.attachments, ref)
@@ -449,17 +473,27 @@ func extractEntityContent(
 
 	switch mediaType {
 	case "text/plain":
-		if body := strings.TrimSpace(string(readDecodedBody(header, reader))); body != "" {
+		raw, err := decodeBody(header, reader)
+		if err != nil {
+			content.err = err
+			return
+		}
+		if body := strings.TrimSpace(string(raw)); body != "" {
 			content.plainTexts = append(content.plainTexts, body)
 		}
 	case "text/html":
-		if body := mailtext.HTMLToText(string(readDecodedBody(header, reader))); body != "" {
+		raw, err := decodeBody(header, reader)
+		if err != nil {
+			content.err = err
+			return
+		}
+		if body := mailtext.HTMLToText(string(raw)); body != "" {
 			content.htmlTexts = append(content.htmlTexts, body)
 		}
 	}
 }
 
-func readDecodedBody(header headerGetter, reader io.Reader) []byte {
+func decodeBody(header headerGetter, reader io.Reader) ([]byte, error) {
 	var decoded io.Reader = reader
 	switch strings.ToLower(strings.TrimSpace(header.Get("Content-Transfer-Encoding"))) {
 	case "base64":
@@ -468,10 +502,7 @@ func readDecodedBody(header headerGetter, reader io.Reader) []byte {
 		decoded = quotedprintable.NewReader(reader)
 	}
 	raw, err := io.ReadAll(decoded)
-	if err != nil {
-		return nil
-	}
-	return raw
+	return raw, err
 }
 
 func writeAttachment(
@@ -483,12 +514,21 @@ func writeAttachment(
 	index int,
 ) (contracts.AttachmentRef, error) {
 	safeName := safeAttachmentName(filename, mediaType, index)
-	targetDir := filepath.Join(attachmentDir, uid)
-	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+	targetDir := filepath.Join(attachmentDir, uid, strconv.Itoa(index))
+	if err := os.MkdirAll(targetDir, 0o750); err != nil {
 		return contracts.AttachmentRef{}, err
 	}
+	// The handler may have a restrictive umask and run as a different user.
+	for _, dir := range []string{filepath.Join(attachmentDir, uid), targetDir} {
+		if err := os.Chmod(dir, 0o750|os.ModeSetgid); err != nil {
+			return contracts.AttachmentRef{}, err
+		}
+	}
 	targetPath := filepath.Join(targetDir, safeName)
-	if err := os.WriteFile(targetPath, payload, 0o644); err != nil {
+	if err := os.WriteFile(targetPath, payload, 0o640); err != nil {
+		return contracts.AttachmentRef{}, err
+	}
+	if err := os.Chmod(targetPath, 0o640); err != nil {
 		return contracts.AttachmentRef{}, err
 	}
 	name := safeName

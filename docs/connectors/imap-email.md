@@ -12,7 +12,7 @@ Replies go out over SMTP.
 - `imap_password_env` (default `CHATTING_IMAP_PASSWORD`)
 - `imap_mailbox` (default `INBOX`)
 - `imap_search` (default `UNSEEN`)
-- `imap_attachment_dir` (optional; defaults to the handler's temporary directory). Configure a directory shared with and readable by the worker when the processes use separate filesystems or private temporary directories.
+- `imap_attachment_dir` (optional absolute path; defaults to the handler's temporary directory). For separate handler and worker users, pre-create this directory with a shared group, group read/traverse permissions and setgid so files inherit the shared group. The handler needs write access; the worker needs read/traverse access. The handler creates message directories as setgid `0750` and attachments as `0640`, including under a restrictive umask. Configure retention for the directory; it is not currently covered by Telegram attachment cleanup.
 - `smtp_host`, `smtp_port` (default `465`), `smtp_username`, `smtp_from`
 - `smtp_use_ssl` (default `true`: implicit TLS)
 - `smtp_starttls` (default `false`; `true` upgrades a plain connection, as on port 587, and defaults `smtp_use_ssl` to `false` when omitted)
@@ -34,13 +34,22 @@ Replies go out over SMTP.
 A missing or invalid `Date`
 header falls back to the time the message was polled.
 
-The worker-facing loopback server exposes `POST /api/imap/retrieve` with
+The worker-facing loopback server exposes `POST /api/imap/list` with a JSON
+body such as `{"start":"2026-12-01","end":"2026-12-31","limit":50}`.
+The inclusive dates use the mailbox's IMAP internal dates, not the Date
+header. The result contains sender, subject, Date header and stable message ID;
+pass its `next` value as `after` with the same dates to get the next page.
+The limit defaults to 50 and cannot exceed 100. Listing uses BODY.PEEK and
+does not change read state. It fetches full messages to extract their headers.
+
+It also exposes `POST /api/imap/retrieve` with
 `{"id":"email:<mailbox-hash>:<uidvalidity>:<uid>"}` to retrieve a known
 ingress message, including attachments, without changing its read state or
 re-enqueuing it. The mailbox hash and UID validity must match the current
 mailbox. Use a shared `imap_attachment_dir` for worker access to attachments.
 This endpoint has access to the configured mailbox and must remain restricted
-to trusted local workers.
+to trusted local workers. Both routes require `Content-Type: application/json`
+and reject requests with an Origin header. No other mailbox can be selected.
 
 The UID-based identity replaces the old sequence-number identity. Deployments
 using a search other than `UNSEEN` should review their search criterion before

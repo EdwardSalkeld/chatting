@@ -277,10 +277,11 @@ func pollRaw(t *testing.T, uid string, raw string, now time.Time) []contracts.Ta
 }
 
 type fakeClient struct {
-	messages  map[string][]byte
-	loggedOut bool
-	marked    []string
-	failMark  int
+	messages        map[string][]byte
+	loggedOut       bool
+	marked          []string
+	failMark        int
+	searchCriterion string
 }
 
 func (client *fakeClient) Login(username string, password string) error {
@@ -303,6 +304,7 @@ func (client *fakeClient) MarkSeen(uid string) error {
 }
 
 func (client *fakeClient) Search(criterion string) ([]string, error) {
+	client.searchCriterion = criterion
 	uids := make([]string, 0, len(client.messages))
 	for uid := range client.messages {
 		uids = append(uids, uid)
