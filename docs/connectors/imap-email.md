@@ -34,6 +34,14 @@ Replies go out over SMTP.
 A missing or invalid `Date`
 header falls back to the time the message was polled.
 
+The worker-facing loopback server exposes `POST /api/imap/retrieve` with
+`{"id":"email:<mailbox-hash>:<uidvalidity>:<uid>"}` to retrieve a known
+ingress message, including attachments, without changing its read state or
+re-enqueuing it. The mailbox hash and UID validity must match the current
+mailbox. Use a shared `imap_attachment_dir` for worker access to attachments.
+This endpoint has access to the configured mailbox and must remain restricted
+to trusted local workers.
+
 The UID-based identity replaces the old sequence-number identity. Deployments
 using a search other than `UNSEEN` should review their search criterion before
 upgrading: messages returned again under the new identity can be processed again.

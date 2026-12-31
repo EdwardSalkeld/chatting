@@ -240,6 +240,36 @@ func (connector *Connector) mailboxKey() string {
 	return fmt.Sprintf("%x", digest[:16])
 }
 
+// Retrieve fetches a previously ingested message without changing its read state.
+func (connector *Connector) Retrieve(ctx context.Context, envelopeID string) (contracts.TaskEnvelope, error) {
+	parts := strings.Split(envelopeID, ":")
+	if len(parts) != 4 || parts[0] != "email" || parts[1] != connector.mailboxKey() || !validUID(parts[2]) || !validUID(parts[3]) {
+		return contracts.TaskEnvelope{}, errors.New("imap_invalid_envelope_id")
+	}
+	client, err := connector.clientFactory(ctx, ClientConfig{Host: connector.config.Host, Port: connector.config.Port, UseSSL: connector.config.UseSSL, Timeout: 10 * time.Second})
+	if err != nil {
+		return contracts.TaskEnvelope{}, err
+	}
+	defer func() { _ = client.Logout() }()
+	if err := client.Login(connector.config.Username, connector.config.Password); err != nil {
+		return contracts.TaskEnvelope{}, err
+	}
+	if err := client.Select(connector.config.Mailbox); err != nil {
+		return contracts.TaskEnvelope{}, err
+	}
+	if client.UIDValidity() != parts[2] {
+		return contracts.TaskEnvelope{}, errors.New("imap_uidvalidity_changed")
+	}
+	raw, err := client.FetchRFC822(parts[3])
+	if err != nil {
+		return contracts.TaskEnvelope{}, err
+	}
+	if len(raw) == 0 {
+		return contracts.TaskEnvelope{}, errors.New("imap_empty_message")
+	}
+	return connector.toEnvelope(parts[2], parts[3], raw)
+}
+
 // AckEnvelope is called only after durable publication (or a dedupe hit).
 // A fresh session checks UIDVALIDITY so a recreated mailbox cannot cause an
 // old acknowledgement to mark an unrelated message as seen.

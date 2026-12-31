@@ -198,6 +198,7 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 		connectors = append(connectors, personalinbox.CandidateConnector{Service: personal,
 			BaseURL: fmt.Sprintf("http://127.0.0.1:%d", config.EgressHTTPPort)})
 	}
+	var imapConnector *imap.Connector
 	if config.IMAPHost != "" {
 		password := os.Getenv(config.IMAPPasswordEnv)
 		if password == "" {
@@ -218,6 +219,7 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 			return nil, err
 		}
 		connectors = append(connectors, connector)
+		imapConnector = connector
 	}
 	if config.TelegramEnabled {
 		token := os.Getenv(config.TelegramBotTokenEnv)
@@ -286,6 +288,9 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 		}).RegisterRoutes(mux)
 		webhooks.RegisterStatusRoutes(mux, store)
 		webhooks.RegisterInstructionsRoutes(mux, store)
+		if imapConnector != nil {
+			imap.RegisterRetrieveRoute(mux, imapConnector)
+		}
 		if personal != nil {
 			personal.RegisterRoutes(mux)
 		}
