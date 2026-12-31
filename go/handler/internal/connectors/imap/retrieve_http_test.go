@@ -140,3 +140,26 @@ func TestRetrieveAttachmentAccessible(t *testing.T) {
 		}
 	}
 }
+
+func TestSameNamedAttachmentsDoNotOverwrite(t *testing.T) {
+	raw := "From: a@example.com\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=x\r\n\r\n--x\r\nContent-Disposition: attachment; filename=same.txt\r\n\r\none\r\n--x\r\nContent-Disposition: attachment; filename=same.txt\r\n\r\ntwo\r\n--x--\r\n"
+	fake := &fakeClient{messages: map[string][]byte{"42": []byte(raw)}}
+	c, err := New(Config{Host: "imap.example.com", Port: 993, Username: "bot@example.com", Password: "secret", AttachmentDir: t.TempDir(), ClientFactory: func(context.Context, ClientConfig) (Client, error) { return fake, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := c.Retrieve(context.Background(), "email:"+c.mailboxKey()+":1:42")
+	if err != nil || len(envelope.Attachments) != 2 {
+		t.Fatalf("attachments=%v err=%v", envelope.Attachments, err)
+	}
+	for i, want := range []string{"one", "two"} {
+		u, err := url.Parse(envelope.Attachments[i].URI)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := os.ReadFile(u.Path)
+		if err != nil || string(got) != want {
+			t.Fatalf("attachment %d: %q %v", i, got, err)
+		}
+	}
+}
