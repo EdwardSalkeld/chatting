@@ -26,6 +26,13 @@ from app.models import (
 )
 
 
+# Nightly maintenance and other writers can hold the lock for longer than
+# SQLite's five-second default. Losing a finished task's result is worse than
+# waiting for it.
+_BUSY_TIMEOUT_SECONDS = 30
+# Stops a task that always fails from blocking its conversation forever.
+_MAX_INTERRUPTED_RETRIES = 3
+
 # Managers, supervisors and the activity API use separate connections, so WAL
 # keeps readers from blocking a supervisor's lease commit.
 _SCHEMA = """
@@ -249,7 +256,7 @@ class SQLiteStateStore:
         return self._db_path
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._db_path)
+        connection = sqlite3.connect(self._db_path, timeout=_BUSY_TIMEOUT_SECONDS)
         connection.row_factory = sqlite3.Row
         return connection
 
@@ -359,17 +366,81 @@ class SQLiteStateStore:
             )
 
     def release_codex_quota_task(self, task_id: str, *, safe_to_retry: bool) -> None:
+        if not safe_to_retry:
+            self.retry_interrupted_task(task_id)
+            return
         now = format_utc(datetime.now(timezone.utc))
         with self._transaction() as connection:
             connection.execute("BEGIN IMMEDIATE")
             connection.execute(
-                "UPDATE worker_inbox SET state=?, lease_owner=NULL, updated_at=? WHERE task_id=? AND state='quota_interrupted'",
-                ("pending" if safe_to_retry else "quota_interrupted", now, task_id),
-            )
-            connection.execute(
-                "UPDATE worker_inbox SET state='pending', parent_task_id=NULL, updated_at=? WHERE parent_task_id=? AND state='attached'",
+                "UPDATE worker_inbox SET state='pending', lease_owner=NULL, updated_at=? WHERE task_id=? AND state='quota_interrupted'",
                 (now, task_id),
             )
+            self._release_followups(connection, task_id, now)
+
+    def retry_interrupted_task(self, task_id: str) -> None:
+        """Run an interrupted task again without waiting for a person.
+
+        The executor is told to check what the earlier attempt already did.
+        """
+        with self._transaction() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._retry_interrupted(
+                connection, task_id, format_utc(datetime.now(timezone.utc))
+            )
+
+    def _retry_interrupted(
+        self, connection: sqlite3.Connection, task_id: str, now: str
+    ) -> None:
+        row = connection.execute(
+            """SELECT task_payload_json, reply_delivered_at,
+                      (SELECT attempts FROM codex_quota_retries AS r
+                       WHERE r.task_id = w.task_id) AS attempts
+               FROM worker_inbox AS w
+               WHERE task_id = ? AND state IN ('active', 'closing', 'quota_interrupted')""",
+            (task_id,),
+        ).fetchone()
+        if row is None:
+            return
+        if row["reply_delivered_at"] is not None:
+            state = "closing"  # Already answered: only the bookkeeping is left.
+        elif (row["attempts"] or 0) >= _MAX_INTERRUPTED_RETRIES:
+            from app.worker.runtime import build_completion_egress_messages
+
+            state = "completed"
+            self._queue_completions(
+                connection,
+                build_completion_egress_messages(
+                    task_message=TaskQueueMessage.from_dict(
+                        json.loads(row["task_payload_json"])
+                    ),
+                    visible_error_body=(
+                        "This task kept getting interrupted, so I have stopped "
+                        "retrying it. Some of it may already be done."
+                    ),
+                ),
+                now,
+            )
+        else:
+            state = "pending"
+            connection.execute(
+                "INSERT INTO codex_quota_retries VALUES (?, 1) ON CONFLICT(task_id) DO UPDATE SET attempts=attempts+1",
+                (task_id,),
+            )
+        connection.execute(
+            "UPDATE worker_inbox SET state=?, lease_owner=NULL, updated_at=? WHERE task_id=?",
+            (state, now, task_id),
+        )
+        self._release_followups(connection, task_id, now)
+
+    @staticmethod
+    def _release_followups(
+        connection: sqlite3.Connection, task_id: str, now: str
+    ) -> None:
+        connection.execute(
+            "UPDATE worker_inbox SET state='pending', parent_task_id=NULL, updated_at=? WHERE parent_task_id=? AND state='attached'",
+            (now, task_id),
+        )
 
     def resume_interrupted_quota_task(self, task_id: str) -> bool:
         """After operator review, explicitly resume one unleased interrupted task."""
@@ -981,6 +1052,9 @@ class SQLiteStateStore:
             ).fetchone()
             if candidate is None:
                 return None
+            # Supervisors claim while answering the manager, which waits only ten
+            # seconds, and an unclaimed task is simply retried on the next tick.
+            connection.execute("PRAGMA busy_timeout = 5000")
             connection.execute("BEGIN IMMEDIATE")
             blocked = (
                 connection.execute(
@@ -1092,25 +1166,14 @@ class SQLiteStateStore:
                 "UPDATE worker_inbox SET lease_owner = NULL WHERE lease_owner IS NOT NULL "
                 "AND task_id NOT IN (SELECT task_id FROM supervised_tasks)"
             )
-            connection.execute(
+            for row in connection.execute(
                 """
-                UPDATE worker_inbox
-                SET state = CASE WHEN broker_guid IS NOT NULL
-                    THEN 'quota_interrupted' ELSE 'pending' END, updated_at = ?
-                WHERE state = 'active' AND reply_delivered_at IS NULL
+                SELECT task_id FROM worker_inbox
+                WHERE state IN ('active', 'quota_interrupted')
                   AND task_id NOT IN (SELECT task_id FROM supervised_tasks)
-                """,
-                (now,),
-            )
-            connection.execute(
                 """
-                UPDATE worker_inbox
-                SET state = 'closing', updated_at = ?
-                WHERE state = 'active' AND reply_delivered_at IS NOT NULL
-                  AND task_id NOT IN (SELECT task_id FROM supervised_tasks)
-                """,
-                (now,),
-            )
+            ).fetchall():
+                self._retry_interrupted(connection, row["task_id"], now)
             connection.execute(
                 """
                 UPDATE worker_inbox

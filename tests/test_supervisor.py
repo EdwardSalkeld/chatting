@@ -257,6 +257,43 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(self.pool.status(1)["pid"], self.pids[0])
         self.assertEqual([event["phase"] for event in self.log()], ["start", "end"])
 
+    def test_failed_task_runs_again_and_manager_can_restart_meanwhile(self) -> None:
+        def execute(sql: str) -> None:
+            with sqlite3.connect(self.settings["db_path"]) as db:
+                db.execute(sql)
+
+        def runs() -> int:
+            return len([event for event in self.log() if event["phase"] == "end"])
+
+        # Break both saving the result and queueing the retry.
+        execute(
+            "CREATE TRIGGER fail_run BEFORE INSERT ON run_records "
+            "BEGIN SELECT RAISE(ABORT, 'broken database'); END"
+        )
+        execute(
+            "CREATE TRIGGER fail_retry BEFORE INSERT ON codex_quota_retries "
+            "BEGIN SELECT RAISE(ABORT, 'broken database'); END"
+        )
+        task = _task(1, "item_failed", 0)
+        self.store.stage_inbox_task(task)
+        self.pool.tick()
+        self.wait_for(lambda: self.pool.status(1)["state"] == "failed")
+        self.assertEqual(runs(), 1)
+
+        # Uses real status responses: mocked ones once hid that a failed slot's
+        # answer was rejected, which stopped the manager from starting.
+        restarted = self.connect()
+        self.assertEqual(restarted.status(1)["state"], "failed")
+
+        execute("DROP TRIGGER fail_run")
+        execute("DROP TRIGGER fail_retry")
+        self.wait_for(lambda: restarted.status(1)["state"] == "finished")
+        restarted.tick()
+        self.wait_for(
+            lambda: self.store.get_inbox_task(task_id=task.task_id).state == "completed"
+        )
+        self.assertEqual(runs(), 2)
+
     def test_shutdown_rejects_running_slot_and_ack_checks_task(self) -> None:
         self.store.stage_inbox_task(_task(1, "item_a", 0.3))
         self.pool.tick()

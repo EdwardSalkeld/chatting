@@ -87,7 +87,7 @@ and the egress protocol below.
    Verify the shared queue is empty, including leased messages, before starting
    the new handler. Avoid overlapping old and new producers. Confirm heartbeats, completion
    and queue depths. For rollback pause ingress again and drain all queues,
-   including heartbeats, outstanding reviews, mail results and egress with the
+   including heartbeats, mail results and egress with the
    new worker. Stop both, keep the same databases and start the previous pair.
    Defer rollback while quota prevents draining. The previous worker cannot
    enforce live receipts and discards interrupted turns.

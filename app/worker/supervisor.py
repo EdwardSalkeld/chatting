@@ -76,7 +76,7 @@ def _from_previous_boot(owner: str) -> bool:
 
 def request(path: Path, command: str, **fields: object) -> dict:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        # SQLite's busy timeout is five seconds. Wait long enough to receive
+        # A claim waits up to five seconds for SQLite. Wait long enough to receive
         # the result of a contended claim rather than abandoning the manager.
         client.settimeout(10)
         client.connect(str(path))
@@ -88,7 +88,11 @@ def request(path: Path, command: str, **fields: object) -> dict:
         )
         with client.makefile("rb") as stream:
             response = json.loads(stream.readline())
-    if response.get("version") != PROTOCOL_VERSION or response.get("error") is not None:
+    # A failed slot reports its task's error beside its state. Only a response
+    # without a state means that the request itself failed.
+    if response.get("version") != PROTOCOL_VERSION or (
+        response.get("error") is not None and "state" not in response
+    ):
         raise SupervisorError(f"{path}: {response}")
     return response
 
@@ -196,12 +200,22 @@ class Supervisor:
                 type(exc).__name__,
             )
             with self.lock:
-                # Do not release uncertain work for another slot to repeat.
                 self.error = str(exc)
                 self.state = "failed"
-        else:
-            with self.lock:
-                self.state = "finished"
+            self._requeue(inbox_task.task_message.task_id)
+        with self.lock:
+            self.error = None
+            self.state = "finished"
+
+    def _requeue(self, task_id: str) -> None:
+        """Queue the task again, waiting out whatever broke the database."""
+        while True:
+            try:
+                self.store.retry_interrupted_task(task_id)
+                return
+            except sqlite3.Error:
+                LOGGER.exception("supervisor_requeue_failed task_id=%s", task_id)
+                time.sleep(5)
 
 
 class SupervisorPool:
