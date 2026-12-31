@@ -10,6 +10,7 @@ import (
 	"mime"
 	"net"
 	"net/smtp"
+	"net/textproto"
 	"strings"
 	"time"
 
@@ -90,7 +91,7 @@ func (sender *SMTPEmailSender) Send(ctx context.Context, target string, body str
 
 	client, err := sender.dial(ctx, sender.config)
 	if err != nil {
-		return err
+		return smtpNotSent(err)
 	}
 	defer client.Close()
 
@@ -98,32 +99,39 @@ func (sender *SMTPEmailSender) Send(ctx context.Context, target string, body str
 	if sender.config.StartTLS {
 		tlsConfig := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 		if err := client.StartTLS(tlsConfig); err != nil {
-			return err
+			return smtpNotSent(err)
 		}
 	}
 	if sender.config.Username != "" && sender.config.Password != "" {
 		if err := client.Auth(smtp.PlainAuth("", sender.config.Username, sender.config.Password, host)); err != nil {
-			return err
+			return smtpNotSent(err)
 		}
 	}
 	if err := client.Mail(sender.config.FromAddress); err != nil {
-		return err
+		return smtpNotSent(err)
 	}
 	if err := client.Rcpt(target); err != nil {
-		return err
+		return smtpNotSent(err)
 	}
 	writer, err := client.Data()
 	if err != nil {
-		return err
+		return smtpNotSent(err)
 	}
 	if _, err := writer.Write(renderEmailMessage(sender.config.FromAddress, target, body, subject)); err != nil {
 		_ = writer.Close()
-		return err
+		return smtpNotSent(err)
 	}
 	if err := writer.Close(); err != nil {
+		// Without a reply the server may have accepted the message.
+		var reply *textproto.Error
+		if errors.As(err, &reply) {
+			return smtpNotSent(err)
+		}
 		return err
 	}
-	return client.Quit()
+	// The message is accepted; a failed goodbye must not report it as unsent.
+	_ = client.Quit()
+	return nil
 }
 
 func renderEmailMessage(from string, to string, body string, subject *string) []byte {

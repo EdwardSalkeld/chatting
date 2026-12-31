@@ -130,7 +130,8 @@ func (sender *TelegramMessageSender) SendWithResult(ctx context.Context, target 
 	if err == nil && response.OK {
 		if message.Body != nil && !captioned {
 			// Too long for a caption: follow the file with ordinary messages.
-			return sender.sendText(ctx, target, *message.Body, topicID)
+			result, err := sender.sendText(ctx, target, *message.Body, topicID)
+			return result, partlySent(err)
 		}
 		return telegramSendResult(response)
 	}
@@ -144,7 +145,7 @@ func (sender *TelegramMessageSender) SendWithResult(ctx context.Context, target 
 			return telegramSendResult(response)
 		}
 	}
-	return TelegramSendResult{}, errors.New(describeTelegramResponseError("telegram_attachment_send_failed", response))
+	return TelegramSendResult{}, telegramFailure("telegram_attachment_send_failed", response, err)
 }
 
 func (sender *TelegramMessageSender) React(ctx context.Context, target string, messageID int64, emoji string) error {
@@ -166,7 +167,7 @@ func (sender *TelegramMessageSender) React(ctx context.Context, target string, m
 	}
 	response, err := sender.postJSON(ctx, "setMessageReaction", payload)
 	if err != nil || !response.OK {
-		return errors.New(describeTelegramResponseError("telegram_reaction_failed", response))
+		return telegramFailure("telegram_reaction_failed", response, err)
 	}
 	return nil
 }
@@ -195,6 +196,9 @@ func (sender *TelegramMessageSender) sendText(ctx context.Context, target string
 	for index, part := range splitTelegramText(strings.ReplaceAll(body, "\r\n", "\n")) {
 		result, err := sender.sendTextPart(ctx, target, part, topicID)
 		if err != nil {
+			if index > 0 {
+				err = partlySent(err)
+			}
 			return TelegramSendResult{}, err
 		}
 		if index == 0 {
@@ -227,7 +231,7 @@ func (sender *TelegramMessageSender) sendTextPart(ctx context.Context, target st
 			return telegramSendResult(response)
 		}
 	}
-	return TelegramSendResult{}, errors.New(describeTelegramResponseError("telegram_send_failed", response))
+	return TelegramSendResult{}, telegramFailure("telegram_send_failed", response, err)
 }
 
 type TelegramSendResult struct {
@@ -306,7 +310,7 @@ func (sender *TelegramMessageSender) postMultipart(ctx context.Context, method s
 }
 
 func (sender *TelegramMessageSender) do(request *http.Request) (telegramAPIResponse, error) {
-	response, err := sender.client.Do(request)
+	response, err := doTrackingConnection(sender.client, request)
 	if err != nil {
 		return telegramAPIResponse{}, err
 	}
@@ -421,6 +425,25 @@ func telegramAPIMethodForAttachment(filePath string) string {
 		return "sendPhoto"
 	}
 	return "sendDocument"
+}
+
+// telegramFailure reports a failed call, marked as not sent when Telegram was
+// never reached or explicitly refused for now (rate limit or server error).
+func telegramFailure(prefix string, response telegramAPIResponse, cause error) error {
+	err := errors.New(describeTelegramResponseError(prefix, response))
+	if isNotSent(cause) || response.ErrorCode == http.StatusTooManyRequests || response.ErrorCode >= 500 {
+		return notSentError{err}
+	}
+	return err
+}
+
+// partlySent removes the not-sent mark once something has reached the chat,
+// because an automatic retry would repeat it.
+func partlySent(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(err.Error())
 }
 
 func isTelegramParseModeError(response telegramAPIResponse) bool {

@@ -48,7 +48,8 @@ payload to a synchronous handler endpoint and act on the result:
 1. No egress path publishes to BBMB. `handler_egress_url` is the single egress transport.
 2. A dropped send (`422`) is an error: it is logged loudly and, for worker-originated events, acked in
    the outbox (not retried); `app.main_reply` exits non-zero so the executor falls back.
-3. Only a transient failure (handler unreachable / `5xx`) is retried, via outbox replay.
+3. Only a transient failure (handler unreachable / `5xx`) is retried, via outbox replay. An upstream
+   send that certainly did not happen counts as transient for one hour; an ambiguous one does not.
 4. Outbound attachment paths are confined to `egress_attachment_allowed_dirs` (fail-closed): the path
    is caller-controlled, so an unlisted path is refused before any file read.
 5. The endpoint binds loopback by default; do not move it onto a `0.0.0.0` mux.
