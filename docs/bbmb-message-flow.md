@@ -175,14 +175,20 @@ Egress does not use BBMB at all. Every egress message — the executor's visible
 synchronous egress endpoint (`handler_egress_url`, default `http://127.0.0.1:9467/egress`) and the
 delivery outcome comes straight back: HTTP 200 for a dispatched/completed message, 202 for a
 sequenced event staged pending an earlier one, 422 when the handler drops it (bad payload, unknown
-task, disallowed channel, dispatch failure such as a missing attachment), 503 when the handler is
-unreachable. `app.main_reply` maps this to an exit code (0 delivered, 1 dropped, 3 transient, 4
+task, disallowed channel, dispatch failure such as a missing attachment), 503 when the send should be
+retried. `app.main_reply` maps this to an exit code (0 delivered, 1 dropped, 3 transient, 4
 same-conversation follow-ups claimed and the drafted content withheld) so the
 executor learns immediately whether a reply landed instead of publishing fire-and-forget.
 A timeout or dropped connection after the request was sent is also transient, but the handler may
 already have delivered the reply. The exit-3 output therefore carries `retry_event_id`: a resend
 with that `event_id` in its spec is deduped by the handler, whereas a resend without it gets a fresh
 id and may send the reply twice.
+
+A send that certainly never reached Telegram or the mail server (no connection, rate limited, or an
+explicit temporary refusal) returns 503 for up to an hour after the event was emitted, then becomes
+a normal 422 drop. The handler waits 15 seconds before trying that channel again and answers other
+submissions with 503 meanwhile. A failure after the message was handed over is still a drop, because
+retrying it could send it twice. So is any GitHub failure, since `gh` does not say which it was.
 
 The worker still writes each of its own egress events to the SQLite egress outbox first, as a
 write-ahead log: on a 2xx the row is acked; a 422 is logged loudly and acked (a permanent drop is an

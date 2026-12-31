@@ -45,7 +45,21 @@ type Engine struct {
 	allowedChannels map[string]bool
 	onCompletion    func(context.Context, contracts.EgressQueueMessage) error
 	onDrop          func(context.Context, contracts.EgressQueueMessage, string)
+	now             func() time.Time
+	// retryAt holds when a channel that just failed temporarily may be tried
+	// again, so an outage costs one slow attempt rather than one per message.
+	retryAt map[string]time.Time
 }
+
+const (
+	// unsentRetryWindow is how long an unsent message stays worth retrying,
+	// measured from when the worker emitted it. After that it is dropped loudly.
+	unsentRetryWindow = time.Hour
+	unsentRetryPause  = 15 * time.Second
+)
+
+// errUpstreamUnavailable tells the caller to submit the same event again later.
+var errUpstreamUnavailable = errors.New("upstream_unavailable")
 
 type Config struct {
 	AllowedChannels []string
@@ -77,6 +91,8 @@ func New(state State, dispatcher Dispatcher, config Config) (*Engine, error) {
 		allowedChannels: allowedChannels,
 		onCompletion:    config.OnCompletion,
 		onDrop:          config.OnDrop,
+		now:             time.Now,
+		retryAt:         map[string]time.Time{},
 	}, nil
 }
 
@@ -423,10 +439,27 @@ func dispatchFailureReason(err error) (string, bool) {
 }
 
 func (engine *Engine) dispatchAndMark(ctx context.Context, task *TaskRecord, message contracts.EgressQueueMessage) (*contracts.OutboundMessage, error) {
+	channel := message.Message.Channel
+	if channel == "final" {
+		channel = task.TaskMessage.Envelope.ReplyChannel.Type
+	}
+	now := engine.now()
+	retryable := now.Sub(message.EmittedAt.Time) < unsentRetryWindow
+	if retryable && now.Before(engine.retryAt[channel]) {
+		return nil, errUpstreamUnavailable
+	}
 	dispatched, err := engine.dispatcher.Dispatch(ctx, message.Message, task.TaskMessage.Envelope)
 	if err != nil {
+		var dispatchErr dispatch.MessageDispatchError
+		if errors.As(err, &dispatchErr) && dispatchErr.NotSent && retryable {
+			engine.retryAt[channel] = engine.now().Add(unsentRetryPause)
+			log.Printf("egress_send_deferred task_id=%s event_id=%s channel=%s reason=%s",
+				message.TaskID, message.EventID, channel, dispatchErr.ReasonCode)
+			return nil, errUpstreamUnavailable
+		}
 		return nil, err
 	}
+	delete(engine.retryAt, channel)
 	if err := engine.state.MarkDispatchedEventID(ctx, message.TaskID, message.EventID); err != nil {
 		return nil, err
 	}
