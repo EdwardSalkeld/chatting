@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -63,6 +64,9 @@ type Connector struct {
 	attachmentDelay   time.Duration
 	// attachmentUpdateID is the update whose attachment is being retried.
 	attachmentUpdateID int64
+	// unacked holds returned envelopes until each is published. The next
+	// getUpdates makes Telegram forget them, so it has to wait.
+	unacked []contracts.TaskEnvelope
 }
 
 func New(config Config) (*Connector, error) {
@@ -118,6 +122,9 @@ func (e *attachmentFetchError) Error() string {
 func (connector *Connector) Poll(ctx context.Context) ([]contracts.TaskEnvelope, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if len(connector.unacked) > 0 {
+		return slices.Clone(connector.unacked), nil
 	}
 	if connector.now().Before(connector.nextPollAt) {
 		return nil, nil
@@ -179,6 +186,7 @@ func (connector *Connector) Poll(ctx context.Context) ([]contracts.TaskEnvelope,
 			}
 			connector.nextPollAt = connector.now().Add(connector.attachmentDelay)
 			log.Printf("Telegram attachment fetch failed: %v; retry in %s", fetchErr, connector.attachmentDelay)
+			connector.unacked = slices.Clone(envelopes)
 			return envelopes, nil
 		}
 		if highestUpdateID == nil || update.UpdateID > *highestUpdateID {
@@ -194,7 +202,16 @@ func (connector *Connector) Poll(ctx context.Context) ([]contracts.TaskEnvelope,
 		next := *highestUpdateID + 1
 		connector.nextOffset = &next
 	}
+	connector.unacked = slices.Clone(envelopes)
 	return envelopes, nil
+}
+
+// AckEnvelope is called only after durable publication (or a dedupe hit).
+func (connector *Connector) AckEnvelope(_ context.Context, envelopeID string) error {
+	connector.unacked = slices.DeleteFunc(connector.unacked, func(envelope contracts.TaskEnvelope) bool {
+		return envelope.ID == envelopeID
+	})
+	return nil
 }
 
 func (connector *Connector) getUpdates(ctx context.Context) (getUpdatesResponse, error) {

@@ -172,6 +172,7 @@ func TestAttachmentFailureRetriesWithoutLosingUpdates(t *testing.T) {
 			if err != nil || len(first) != 1 || first[0].ID != "telegram:10" {
 				t.Fatalf("first=%v err=%v", first, err)
 			}
+			ackAll(t, c, first)
 			if c.nextOffset == nil || *c.nextOffset != 11 {
 				t.Fatalf("offset=%v", c.nextOffset)
 			}
@@ -362,6 +363,7 @@ func TestPollNormalizesAllowedMessageAndObservesChatBeforeAllowlist(t *testing.T
 		requestedURL = req.URL.String()
 		return jsonResponse(`{"ok": true, "result": []}`), nil
 	}
+	ackAll(t, connector, envelopes)
 	if _, err := connector.Poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -519,6 +521,61 @@ func bytesResponse(body string) *http.Response {
 	return &http.Response{
 		StatusCode: http.StatusOK,
 		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+}
+
+func ackAll(t *testing.T, connector *Connector, envelopes []contracts.TaskEnvelope) {
+	t.Helper()
+	for _, envelope := range envelopes {
+		if err := connector.AckEnvelope(context.Background(), envelope.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMessagesAreKeptUntilPublished(t *testing.T) {
+	var offsets []string
+	client := &fakeHTTPClient{do: func(req *http.Request) (*http.Response, error) {
+		offset := req.URL.Query().Get("offset")
+		offsets = append(offsets, offset)
+		if offset != "" {
+			return jsonResponse(`{"ok":true,"result":[]}`), nil
+		}
+		return jsonResponse(`{"ok":true,"result":[
+			{"update_id":1,"message":{"message_id":1,"chat":{"id":5,"type":"private"},"text":"one"}},
+			{"update_id":2,"message":{"message_id":2,"chat":{"id":5,"type":"private"},"text":"two"}}]}`), nil
+	}}
+	connector, err := New(Config{BotToken: "token", HTTPClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	poll := func(want ...string) []contracts.TaskEnvelope {
+		t.Helper()
+		envelopes, err := connector.Poll(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, envelope := range envelopes {
+			got = append(got, envelope.ID)
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("Poll = %v, want %v", got, want)
+		}
+		return envelopes
+	}
+	envelopes := poll("telegram:1", "telegram:2")
+	// The broker accepted the first message, then went down.
+	ackAll(t, connector, envelopes[:1])
+	poll("telegram:2")
+	envelopes = poll("telegram:2")
+	if len(offsets) != 1 {
+		t.Fatalf("asked Telegram to forget an unpublished message: %v", offsets)
+	}
+	ackAll(t, connector, envelopes)
+	poll()
+	if !reflect.DeepEqual(offsets, []string{"", "3"}) {
+		t.Fatalf("offsets = %v", offsets)
 	}
 }
 
