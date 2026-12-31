@@ -257,6 +257,42 @@ class SupervisorTests(unittest.TestCase):
         self.assertEqual(self.pool.status(1)["pid"], self.pids[0])
         self.assertEqual([event["phase"] for event in self.log()], ["start", "end"])
 
+    def test_failed_slot_survives_manager_restart_and_can_be_shut_down(self) -> None:
+        # A real status response: mocked ones once hid that it was rejected.
+        with sqlite3.connect(self.settings["db_path"]) as db:
+            db.execute(
+                "CREATE TRIGGER fail_run BEFORE INSERT ON run_records "
+                "BEGIN SELECT RAISE(ABORT, 'broken database'); END"
+            )
+        self.store.stage_inbox_task(_task(1, "item_failed", 0))
+        self.pool.tick()
+        self.wait_for(lambda: self.pool.status(1)["state"] == "failed")
+        with sqlite3.connect(self.settings["db_path"]) as db:
+            db.execute("DROP TRIGGER fail_run")
+
+        restarted = self.connect()
+        self.store.stage_inbox_task(_task(2, "item_next", 0))
+        restarted.tick()
+        self.wait_for(lambda: restarted.status(2)["state"] == "finished")
+        restarted.tick()
+        self.assertEqual(restarted.status(1)["state"], "failed")
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "app.worker.supervisor",
+                "--directory",
+                str(self.root / "slots"),
+                "--shutdown",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.wait_for(lambda: not (self.root / "slots/supervisor-1.lock").exists())
+
     def test_shutdown_rejects_running_slot_and_ack_checks_task(self) -> None:
         self.store.stage_inbox_task(_task(1, "item_a", 0.3))
         self.pool.tick()

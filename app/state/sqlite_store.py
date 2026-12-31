@@ -26,6 +26,11 @@ from app.models import (
 )
 
 
+# Nightly maintenance and other writers can hold the lock for longer than
+# SQLite's five-second default. Losing a finished task's result is worse than
+# waiting for it.
+_BUSY_TIMEOUT_SECONDS = 30
+
 # Managers, supervisors and the activity API use separate connections, so WAL
 # keeps readers from blocking a supervisor's lease commit.
 _SCHEMA = """
@@ -249,7 +254,7 @@ class SQLiteStateStore:
         return self._db_path
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._db_path)
+        connection = sqlite3.connect(self._db_path, timeout=_BUSY_TIMEOUT_SECONDS)
         connection.row_factory = sqlite3.Row
         return connection
 
@@ -981,6 +986,9 @@ class SQLiteStateStore:
             ).fetchone()
             if candidate is None:
                 return None
+            # Supervisors claim while answering the manager, which waits only ten
+            # seconds, and an unclaimed task is simply retried on the next tick.
+            connection.execute("PRAGMA busy_timeout = 5000")
             connection.execute("BEGIN IMMEDIATE")
             blocked = (
                 connection.execute(

@@ -224,6 +224,12 @@ python -m app.worker.supervisor --directory /path/to/worker.db.supervisors --shu
 This waits for running tasks, acknowledges retained completions and stops the
 slots.
 
+A slot whose task hit an unexpected internal error stays `failed` and logs
+`supervisor_slot_failed`. The other slots keep working, and the manager can
+restart, but the failed slot takes no more work because its task may have been
+partly done. Check what the task did, then use the full shutdown above to
+release the slot. The unfinished task runs again when the manager restarts.
+
 ## Inspecting state
 
 The handler can schedule built-in [database maintenance](database-maintenance.md)

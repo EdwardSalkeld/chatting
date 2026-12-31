@@ -76,7 +76,7 @@ def _from_previous_boot(owner: str) -> bool:
 
 def request(path: Path, command: str, **fields: object) -> dict:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        # SQLite's busy timeout is five seconds. Wait long enough to receive
+        # A claim waits up to five seconds for SQLite. Wait long enough to receive
         # the result of a contended claim rather than abandoning the manager.
         client.settimeout(10)
         client.connect(str(path))
@@ -88,7 +88,11 @@ def request(path: Path, command: str, **fields: object) -> dict:
         )
         with client.makefile("rb") as stream:
             response = json.loads(stream.readline())
-    if response.get("version") != PROTOCOL_VERSION or response.get("error") is not None:
+    # A failed slot reports its task's error beside its state. Only a response
+    # without a state means that the request itself failed.
+    if response.get("version") != PROTOCOL_VERSION or (
+        response.get("error") is not None and "state" not in response
+    ):
         raise SupervisorError(f"{path}: {response}")
     return response
 
@@ -160,7 +164,9 @@ class Supervisor:
                 self.task_id = None
                 self.state = "idle"
             elif command == "shutdown":
-                if self.state != "idle":
+                # Managers never send this to a failed slot. It is how an operator
+                # releases one after checking what its task did.
+                if self.state not in ("idle", "failed"):
                     raise ValueError("cannot shut down an occupied slot")
                 self.state = "stopped"
             elif command != "status":
