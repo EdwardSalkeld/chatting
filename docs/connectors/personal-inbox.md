@@ -148,8 +148,11 @@ that does not exist or whose name is ambiguous all fail startup.
 
 Each effect is `pending`, `inflight`, `done`, `uncertain`, or `preview`. The
 handler commits `inflight` before calling a provider and saves its receipt
-afterwards. Interrupted calls and failures with unknown outcomes become
-`uncertain`; they are **not blindly retried**. Other independent effects still
+afterwards. Failures that cannot cause a duplicate are retried every minute for
+an hour: filing, Linear creation, and Telegram messages that never reached
+Telegram or were rate limited. Interrupted filing and Linear calls resume too.
+Other interrupted calls and unknown outcomes become `uncertain`, as does
+anything still failing after the hour; they are **not blindly retried**. Other independent effects still
 proceed. Pending steps resume, while completed steps do not repeat.
 
 Filing is a single atomic `Email/set`: the move and the read flag cannot

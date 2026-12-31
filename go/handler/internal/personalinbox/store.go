@@ -47,6 +47,9 @@ type Effect struct {
 	Note          string `json:"note,omitempty"`
 	LedgerRef     string `json:"ledger_ref,omitempty"`
 	LedgerPrepare bool   `json:"ledger_prepare,omitempty"`
+	// RetryAt and RetryUntil bound automatic retries of a failure that is safe to repeat.
+	RetryAt    int64 `json:"retry_at,omitempty"`
+	RetryUntil int64 `json:"retry_until,omitempty"`
 }
 
 type Store struct {
@@ -94,7 +97,7 @@ func Open(path string) (*Store, error) {
 		CREATE INDEX IF NOT EXISTS inbox_messages_digest ON inbox_messages(json_extract(data,'$.classification.category'),json_extract(data,'$.digest_id'),json_extract(data,'$.created'));
 		CREATE INDEX IF NOT EXISTS inbox_effects_status ON inbox_effects(json_extract(data,'$.status'));
 		CREATE INDEX IF NOT EXISTS inbox_effects_message ON inbox_effects(json_extract(data,'$.message_id'));
-		UPDATE inbox_effects SET data=json_set(data, '$.status', CASE WHEN json_extract(data, '$.kind')='ledger' THEN 'pending' ELSE 'uncertain' END, '$.note', 'interrupted before durable receipt') WHERE json_extract(data, '$.status')='inflight';`)
+		UPDATE inbox_effects SET data=json_set(data, '$.status', CASE WHEN json_extract(data, '$.kind') IN ('ledger','file','linear') THEN 'pending' ELSE 'uncertain' END, '$.note', 'interrupted before durable receipt') WHERE json_extract(data, '$.status')='inflight';`)
 	if err != nil {
 		_ = db.Close()
 		return nil, err

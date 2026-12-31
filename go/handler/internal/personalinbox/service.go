@@ -259,7 +259,7 @@ func (service *Service) Cycle(ctx context.Context) error {
 		service.Folders.Forget()
 		return err
 	}
-	if _, err := service.Store.db.ExecContext(ctx, `UPDATE inbox_effects SET data=json_set(data,'$.status',CASE WHEN json_extract(data,'$.kind')='ledger' THEN 'pending' ELSE 'uncertain' END,'$.note','interrupted before durable receipt') WHERE json_extract(data,'$.status')='inflight'`); err != nil {
+	if _, err := service.Store.db.ExecContext(ctx, `UPDATE inbox_effects SET data=json_set(data,'$.status',CASE WHEN json_extract(data,'$.kind') IN ('ledger','file','linear') THEN 'pending' ELSE 'uncertain' END,'$.note','interrupted before durable receipt') WHERE json_extract(data,'$.status')='inflight'`); err != nil {
 		return err
 	}
 	for _, queue := range []string{TasksQueue, ResultsQueue, DeadQueue} {
@@ -816,6 +816,26 @@ func (service *Service) deliverDigests(ctx context.Context) error {
 	return nil
 }
 
+const (
+	effectRetryWindow = 60 * 60
+	effectRetryPause  = 60
+)
+
+// retryLater returns effect to the pending queue, or reports false once it has
+// been failing for the whole retry window and needs a person to look at it.
+func (service *Service) retryLater(effect *Effect) bool {
+	now := service.Now().Unix()
+	if effect.RetryUntil == 0 {
+		effect.RetryUntil = now + effectRetryWindow
+	}
+	if now >= effect.RetryUntil {
+		return false
+	}
+	effect.Status, effect.RetryAt = "pending", now+effectRetryPause
+	effect.Note = "failed without a duplicate risk; will retry"
+	return true
+}
+
 func (service *Service) perform(ctx context.Context) error {
 	effects, err := service.Store.effects(ctx, "json_extract(data,'$.status')='pending'")
 	if err != nil {
@@ -826,6 +846,9 @@ func (service *Service) perform(ctx context.Context) error {
 		if service.Config.DryRun {
 			continue
 		} // Pausing live effects is immediate.
+		if service.Now().Unix() < effect.RetryAt {
+			continue
+		}
 		// Stop a previously planned filing when the operator clears the folder.
 		if effect.Kind == "file" && service.Config.Folder(effect.Category) != effect.Target {
 			continue
@@ -848,6 +871,8 @@ func (service *Service) perform(ctx context.Context) error {
 			effect.Status = "pending"
 			effect.Note = "ledger delivery failed; will retry"
 			failures = append(failures, errors.New("ledger delivery failed"))
+		} else if err != nil && errors.Is(err, errSafeToRepeat) && service.retryLater(&effect) {
+			failures = append(failures, errors.New("personal inbox effect failed; will retry"))
 		} else if err != nil {
 			effect.Status = "uncertain"
 			effect.Note = "external outcome unknown; inspect destination before resolving"
