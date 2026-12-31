@@ -50,8 +50,8 @@ payload to a synchronous handler endpoint and act on the result:
    the outbox (not retried); `app.main_reply` exits non-zero so the executor falls back.
 3. Only a transient failure (handler unreachable / `5xx`) is retried, via outbox replay. An upstream
    send that certainly did not happen counts as transient for one hour; an ambiguous one does not.
-4. Outbound attachment paths are confined to `egress_attachment_allowed_dirs` (fail-closed): the path
-   is caller-controlled, so an unlisted path is refused before any file read.
+4. The handler sends only attachments stored in BBMB: the URI is caller-controlled, so it never
+   opens a local path. (Until BBMB v22 it confined paths to an allowlist of shared folders.)
 5. The endpoint binds loopback by default; do not move it onto a `0.0.0.0` mux.
 
 ## Consequences

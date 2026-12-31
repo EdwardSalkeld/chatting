@@ -399,10 +399,8 @@ accepted. Ledger outages do not use up attempts and appear in the
 `ledger_candidates` step health.
 
 For newly discovered mail, the handler fetches up to three PDF attachments
-(10 MiB each) into a dedicated directory under the configured shared Telegram
-attachment directory. It sends paths, not file contents, through the broker.
-The worker needs `CHATTING_PERSONAL_PDF_ROOT` set to that dedicated directory
-and `pdfinfo` and `pdftoppm` available on its PATH. It renders up to six pages
+(10 MiB each) and [passes them through BBMB](../bbmb-message-flow.md#files).
+The worker needs `pdfinfo` and `pdftoppm` available on its PATH. It renders up to six pages
 in total as images and supplies them to both extraction and independent
 verification. PDF content is untrusted: the model is instructed to ignore
 instructions in it. The email text is still screened by Jev; the PDF page
@@ -410,16 +408,16 @@ images are assessed by the extraction and verification model calls.
 
 Unrenderable, encrypted, oversized or unavailable PDFs produce a review
 notice linking to the email when the spending amount cannot otherwise be
-established, or when another PDF was processed only partially. The handler
-retains staged files for seven days after their last use and removes stale
-PDFs during inbox processing.
+established, or when another PDF was processed only partially. So does a PDF
+that expired before the worker reached it.
 
-For an investigation, an authorized local agent can request a fresh staging
-attempt by POSTing `{"message_id":"..."}` to the loopback-only
-`/api/personal-inbox/ledger-attachments` endpoint. It returns shared paths for
+For an investigation, an authorized local agent can request the PDFs
+by POSTing `{"message_id":"..."}` to the loopback-only
+`/api/personal-inbox/ledger-attachments` endpoint. It returns `bbmb://` URIs in
+`files`, which `python3 -P -m app.main_fetch_file <uri> <path>` saves, for
 the PDFs attached to that stored, ledger-eligible message; it never accepts an
-arbitrary blob ID or exposes mailbox credentials. A failed or partial staging
-attempt returns 503. The endpoint does not itself create or change an entry.
+arbitrary blob ID or exposes mailbox credentials. A failed or partial download
+returns 503. The endpoint does not itself create or change an entry.
 This applies to newly discovered mail; older messages are not replayed.
 The `ledger_publish` cycle step exposes extraction problems in the existing
 personal inbox health view.

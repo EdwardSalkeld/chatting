@@ -16,8 +16,6 @@ import (
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
-	"net/url"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -78,7 +76,6 @@ type Config struct {
 	Password        string
 	Mailbox         string
 	SearchCriterion string
-	AttachmentDir   string
 	ContextRefs     []string
 	UseSSL          bool
 	Now             func() time.Time
@@ -89,7 +86,6 @@ type Connector struct {
 	config        Config
 	clientFactory ClientFactory
 	now           func() time.Time
-	attachmentDir string
 	pollDelay     time.Duration
 	nextPollAt    time.Time
 }
@@ -125,18 +121,10 @@ func New(config Config) (*Connector, error) {
 	config.Username = strings.TrimSpace(config.Username)
 	config.Mailbox = strings.TrimSpace(config.Mailbox)
 	config.SearchCriterion = strings.TrimSpace(config.SearchCriterion)
-	attachmentDir := config.AttachmentDir
-	if attachmentDir == "" {
-		attachmentDir = filepath.Join(os.TempDir(), "chatting-email-attachments")
-	}
-	if !filepath.IsAbs(attachmentDir) {
-		return nil, errors.New("attachment directory must be absolute")
-	}
 	return &Connector{
 		config:        config,
 		clientFactory: factory,
 		now:           now,
-		attachmentDir: attachmentDir,
 	}, nil
 }
 
@@ -320,7 +308,7 @@ func (connector *Connector) toEnvelope(validity, uid string, raw []byte) (contra
 	if subject == "" {
 		subject = "(no subject)"
 	}
-	body, attachments, err := extractMessageContent(parsed, connector.mailboxKey()+"-"+validity+"-"+uid, connector.attachmentDir)
+	body, attachments, err := extractMessageContent(parsed)
 	if err != nil {
 		return contracts.TaskEnvelope{}, err
 	}
@@ -374,10 +362,9 @@ type extractedContent struct {
 	err         error
 }
 
-func extractMessageContent(message *mail.Message, uid string, attachmentDir string) (string, []contracts.AttachmentRef, error) {
+func extractMessageContent(message *mail.Message) (string, []contracts.AttachmentRef, error) {
 	content := extractedContent{}
-	attachmentIndex := 0
-	extractEntityContent(message.Header, message.Body, uid, attachmentDir, &attachmentIndex, &content)
+	extractEntityContent(message.Header, message.Body, &content)
 	if content.err != nil {
 		return "", nil, content.err
 	}
@@ -392,9 +379,6 @@ func extractMessageContent(message *mail.Message, uid string, attachmentDir stri
 func extractEntityContent(
 	header headerGetter,
 	reader io.Reader,
-	uid string,
-	attachmentDir string,
-	attachmentIndex *int,
 	content *extractedContent,
 ) {
 	if content.err != nil {
@@ -423,7 +407,7 @@ func extractEntityContent(
 				content.err = err
 				return
 			}
-			extractEntityContent(part.Header, part, uid, attachmentDir, attachmentIndex, content)
+			extractEntityContent(part.Header, part, content)
 		}
 	}
 
@@ -442,7 +426,7 @@ func extractEntityContent(
 			content.err = err
 			return
 		}
-		extractEntityContent(nested.Header, nested.Body, uid, attachmentDir, attachmentIndex, content)
+		extractEntityContent(nested.Header, nested.Body, content)
 		return
 	}
 
@@ -461,13 +445,8 @@ func extractEntityContent(
 			content.err = err
 			return
 		}
-		*attachmentIndex = *attachmentIndex + 1
-		ref, err := writeAttachment(payload, uid, attachmentDir, filename, mediaType, *attachmentIndex)
-		if err != nil {
-			content.err = err
-			return
-		}
-		content.attachments = append(content.attachments, ref)
+		name := safeAttachmentName(filename, mediaType, len(content.attachments)+1)
+		content.attachments = append(content.attachments, contracts.AttachmentRef{Name: &name, Data: payload})
 		return
 	}
 
@@ -503,55 +482,6 @@ func decodeBody(header headerGetter, reader io.Reader) ([]byte, error) {
 	}
 	raw, err := io.ReadAll(decoded)
 	return raw, err
-}
-
-func writeAttachment(
-	payload []byte,
-	uid string,
-	attachmentDir string,
-	filename string,
-	mediaType string,
-	index int,
-) (contracts.AttachmentRef, error) {
-	safeName := safeAttachmentName(filename, mediaType, index)
-	safeUID := filepath.Base(uid)
-	if uid != safeUID || uid == "." || uid == ".." || index < 1 {
-		return contracts.AttachmentRef{}, errors.New("imap_invalid_attachment_path")
-	}
-	if err := os.MkdirAll(attachmentDir, 0o750); err != nil {
-		return contracts.AttachmentRef{}, err
-	}
-	root, err := os.OpenRoot(attachmentDir)
-	if err != nil {
-		return contracts.AttachmentRef{}, err
-	}
-	defer root.Close()
-	relDir := filepath.Join(safeUID, strconv.Itoa(index))
-	if err := root.MkdirAll(relDir, 0o750); err != nil {
-		return contracts.AttachmentRef{}, err
-	}
-	// The handler may have a restrictive umask and run as a different user.
-	for _, dir := range []string{safeUID, relDir} {
-		info, err := root.Stat(dir)
-		if err != nil {
-			return contracts.AttachmentRef{}, err
-		}
-		if err := root.Chmod(dir, 0o750|(info.Mode()&os.ModeSetgid)); err != nil {
-			return contracts.AttachmentRef{}, err
-		}
-	}
-	relPath := filepath.Join(relDir, safeName)
-	if err := root.WriteFile(relPath, payload, 0o640); err != nil {
-		return contracts.AttachmentRef{}, err
-	}
-	if err := root.Chmod(relPath, 0o640); err != nil {
-		return contracts.AttachmentRef{}, err
-	}
-	name := safeName
-	return contracts.AttachmentRef{
-		URI:  (&url.URL{Scheme: "file", Path: filepath.Join(attachmentDir, relPath)}).String(),
-		Name: &name,
-	}, nil
 }
 
 func safeAttachmentName(filename string, mediaType string, index int) string {

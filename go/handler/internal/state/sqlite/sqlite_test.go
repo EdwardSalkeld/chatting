@@ -4,10 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"net/url"
-	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/contracts"
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/testutil"
@@ -258,145 +256,6 @@ func TestCompletionEventsCanBeStagedAndCompletionClearsEgressState(t *testing.T)
 	if expected != 0 {
 		t.Fatalf("completion did not clear sequence state, got %d", expected)
 	}
-}
-
-func telegramAttachmentTask(t *testing.T, id string, uris ...string) contracts.TaskQueueMessage {
-	t.Helper()
-	name := "photo.jpg"
-	attachments := make([]contracts.AttachmentRef, 0, len(uris))
-	for _, uri := range uris {
-		attachments = append(attachments, contracts.AttachmentRef{URI: uri, Name: &name})
-	}
-	return contracts.NewTaskQueueMessage(contracts.TaskEnvelope{
-		SchemaVersion: contracts.SchemaVersion,
-		ID:            "telegram:" + id,
-		Source:        "im",
-		ReceivedAt:    contracts.NewTimestamp(testutil.MustTime(t, "2026-05-30T12:00:00Z")),
-		Content:       "[photo attached]",
-		Attachments:   attachments,
-		ContextRefs:   []string{},
-		ReplyChannel:  contracts.ReplyChannel{Type: "telegram", Target: "12345"},
-		DedupeKey:     "telegram:" + id,
-	}, "trace:telegram:"+id, testutil.MustTime(t, "2026-05-30T12:00:01Z"))
-}
-
-func cleanupAttachments(t *testing.T, store *Store, root string, notAfter string) TelegramAttachmentCleanupResult {
-	t.Helper()
-	result, err := store.CleanupTelegramAttachments(context.Background(), root, testutil.MustTime(t, notAfter), testutil.MustTime(t, "2026-01-01T00:00:00Z"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return result
-}
-
-func TestTelegramAttachmentLedgerTracksLocalTaskAttachmentsAndCleanup(t *testing.T) {
-	ctx := context.Background()
-	store := openTestStore(t)
-	attachmentRoot := t.TempDir()
-	attachmentPath := filepath.Join(attachmentRoot, "telegram-1-2-photo.jpg")
-	if err := os.WriteFile(attachmentPath, []byte("jpeg-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	taskMessage := telegramAttachmentTask(t, "1", fileURIForTest(attachmentPath), "file:///tmp/outside.jpg", "s3://bucket/photo.jpg")
-	if tracked, err := store.RecordTelegramTaskAttachments(ctx, taskMessage, attachmentRoot); err != nil || tracked != 1 {
-		t.Fatalf("tracked = %d err=%v", tracked, err)
-	}
-	if err := store.RecordTask(ctx, taskMessage); err != nil {
-		t.Fatal(err)
-	}
-	future := time.Now().Add(60 * 24 * time.Hour)
-	if result, err := store.CleanupTelegramAttachments(ctx, attachmentRoot, future, future); err != nil || result.DeletedCount != 0 {
-		t.Fatalf("cleaned an open task: %+v, %v", result, err)
-	}
-	if _, err := store.db.ExecContext(ctx, "UPDATE task_ledger SET created_at='2020-01-01T00:00:00Z'"); err != nil {
-		t.Fatal(err)
-	}
-	if age, err := store.OldestOpenTaskAge(ctx); err != nil || age < 3600 {
-		t.Fatalf("open task age %v, %v", age, err)
-	}
-	if err := store.MarkTaskCompleted(ctx, taskMessage.TaskID, taskMessage.Envelope.ID, taskMessage.TraceID); err != nil {
-		t.Fatal(err)
-	}
-	if age, err := store.OldestOpenTaskAge(ctx); err != nil || age != 0 {
-		t.Fatalf("closed task age %v, %v", age, err)
-	}
-	eligibleAfter := testutil.MustTime(t, "2026-05-30T12:10:00Z")
-	if eligible, err := store.MarkTelegramTaskAttachmentsEligible(ctx, taskMessage.TaskID, eligibleAfter); err != nil || eligible != 1 {
-		t.Fatalf("eligible = %d err=%v", eligible, err)
-	}
-	records := listTelegramAttachments(t, store)
-	if len(records) != 1 || records[0].AttachmentPath != attachmentPath || records[0].EligibleAfter == nil || !records[0].EligibleAfter.Equal(eligibleAfter) {
-		t.Fatalf("records = %#v", records)
-	}
-	result := cleanupAttachments(t, store, attachmentRoot, "2026-05-30T12:11:00Z")
-	if result.DeletedCount != 1 || result.MissingCount != 0 || result.FailedCount != 0 || result.ReclaimedBytes != int64(len("jpeg-bytes")) {
-		t.Fatalf("cleanup result = %#v", result)
-	}
-	if _, err := os.Stat(attachmentPath); !os.IsNotExist(err) {
-		t.Fatalf("attachment still exists or unexpected stat error: %v", err)
-	}
-	if records = listTelegramAttachments(t, store); records[0].DeletedAt == nil {
-		t.Fatalf("deleted_at not marked: %#v", records[0])
-	}
-}
-
-func TestTelegramAttachmentCleanupMarksMissingAndRejectsOutsideRoot(t *testing.T) {
-	ctx := context.Background()
-	store := openTestStore(t)
-	attachmentRoot := t.TempDir()
-	taskMessage := telegramAttachmentTask(t, "missing", fileURIForTest(filepath.Join(attachmentRoot, "missing.jpg")))
-	if _, err := store.RecordTelegramTaskAttachments(ctx, taskMessage, attachmentRoot); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.MarkTelegramTaskAttachmentsEligible(ctx, taskMessage.TaskID, testutil.MustTime(t, "2026-05-30T12:01:00Z")); err != nil {
-		t.Fatal(err)
-	}
-	if result := cleanupAttachments(t, store, attachmentRoot, "2026-05-30T12:02:00Z"); result.MissingCount != 1 || result.DeletedCount != 0 || result.FailedCount != 0 {
-		t.Fatalf("cleanup result = %#v", result)
-	}
-
-	outsidePath := filepath.Join(t.TempDir(), "outside.jpg")
-	if err := os.WriteFile(outsidePath, []byte("outside"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	orphanPath := filepath.Join(attachmentRoot, "orphan.jpg")
-	if _, err := store.db.ExecContext(ctx,
-		`INSERT INTO telegram_attachment_ledger (attachment_path, attachment_uri, task_id, envelope_id, created_at, eligible_after, cleanup_attempts)
-		VALUES (?, ?, 'task:telegram:outside', 'telegram:outside', '2026-05-30T12:00:00Z', '2026-05-30T12:01:00Z', 0),
-		       (?, ?, 'task:telegram:orphan', 'telegram:orphan', '2026-05-30T12:00:00Z', NULL, 0)`,
-		outsidePath, fileURIForTest(outsidePath), orphanPath, fileURIForTest(orphanPath),
-	); err != nil {
-		t.Fatal(err)
-	}
-	// The outside attachment meets both cutoffs but should be attempted once.
-	cutoff := testutil.MustTime(t, "2026-05-30T12:01:00Z")
-	if result, err := store.CleanupTelegramAttachments(ctx, attachmentRoot, cutoff, cutoff); err != nil || result.FailedCount != 1 || result.MissingCount != 1 {
-		t.Fatalf("cleanup result = %+v, %v", result, err)
-	}
-	if _, err := os.Stat(outsidePath); err != nil {
-		t.Fatalf("file outside root was touched: %v", err)
-	}
-	for _, record := range listTelegramAttachments(t, store) {
-		if record.AttachmentPath == outsidePath && (record.CleanupAttempts != 1 || derefString(record.LastCleanupError) != "attachment_path_outside_root") {
-			t.Fatalf("outside record = %#v", record)
-		}
-	}
-}
-
-func listTelegramAttachments(t *testing.T, store *Store) []TelegramAttachmentRecord {
-	t.Helper()
-	rows, err := store.db.QueryContext(context.Background(), telegramAttachmentSelectColumns+`
-		FROM telegram_attachment_ledger
-		ORDER BY created_at ASC, attachment_path ASC`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	records, err := scanAll(rows, scanTelegramAttachmentRecord)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return records
 }
 
 func openTestStore(t *testing.T) *Store {

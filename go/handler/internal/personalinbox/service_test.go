@@ -23,9 +23,17 @@ type fakeBroker struct {
 	publications map[string]int
 	failPublish  bool
 	failAck      bool
+	files        []string
 }
 
 func (broker *fakeBroker) EnsureQueue(context.Context, string) error { return nil }
+func (broker *fakeBroker) PutFile(_ context.Context, data []byte) (string, error) {
+	if broker.failPublish {
+		return "", errors.New("offline")
+	}
+	broker.files = append(broker.files, string(data))
+	return fmt.Sprintf("bbmb://%d", len(broker.files)), nil
+}
 func (broker *fakeBroker) PublishJSON(_ context.Context, queue string, payload map[string]any) (string, error) {
 	if broker.failPublish {
 		return "", errors.New("offline")

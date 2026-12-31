@@ -38,9 +38,6 @@ import (
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/workitems"
 )
 
-// Completed tasks keep their Telegram attachments this long before cleanup.
-const telegramAttachmentCleanupGrace = 7 * 24 * time.Hour
-
 // version is stamped by the Nix build with -X; other builds report "dev".
 var version = "dev"
 
@@ -118,21 +115,13 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 	if personal != nil {
 		closers = append(closers, personal.Store)
 	}
-	dispatcher, emailSender, err := buildDispatcher(config)
+	dispatcher, emailSender, err := buildDispatcher(config, adapter)
 	if err != nil {
 		return nil, err
 	}
 	errorEmailRecipient := resolveErrorEmailRecipient(config)
 	engine, err := egress.New(store, dispatcher, egress.Config{
 		AllowedChannels: config.AllowedEgressChannels,
-		OnCompletion: func(ctx context.Context, message contracts.EgressQueueMessage) error {
-			if !config.TelegramEnabled {
-				return nil
-			}
-			eligibleAfter := time.Now().UTC().Add(telegramAttachmentCleanupGrace)
-			_, err := store.MarkTelegramTaskAttachmentsEligible(ctx, message.TaskID, eligibleAfter)
-			return err
-		},
 		OnDrop: func(ctx context.Context, message contracts.EgressQueueMessage, reasonCode string) {
 			// The engine already logs a loud line for every error-class drop; this hook
 			// is only the operator alert. Correctable attachment validation failures
@@ -177,10 +166,6 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 			func(ctx context.Context) error {
 				now := time.Now().UTC()
 				cutoff := now.AddDate(0, 0, -config.RetentionDays)
-				if imapConnector != nil {
-					removed, err := imapConnector.PruneAttachments(cutoff)
-					log.Printf("email_attachment_maintenance removed=%d err=%v", removed, err)
-				}
 				counts, err := store.PruneDiagnostics(ctx, cutoff)
 				if err == nil {
 					log.Printf("handler_database_maintenance counts=%v", counts)
@@ -218,7 +203,6 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 			Password:        password,
 			Mailbox:         config.IMAPMailbox,
 			SearchCriterion: config.IMAPSearch,
-			AttachmentDir:   config.IMAPAttachmentDir,
 			ContextRefs:     config.ContextRefs,
 			UseSSL:          config.IMAPUseSSL,
 		})
@@ -245,7 +229,6 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 			AllowedChatIDs:     config.TelegramAllowedChatIDs,
 			AllowedChannelIDs:  config.TelegramAllowedChannelIDs,
 			ContextRefs:        telegramContextRefs,
-			AttachmentRootDir:  config.TelegramAttachmentDir,
 			ObserveChat:        store.RecordTelegramChat,
 			ObservePoll:        metricRecorder.RecordTelegramPoll,
 		})
@@ -296,7 +279,7 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 		webhooks.RegisterStatusRoutes(mux, store)
 		webhooks.RegisterInstructionsRoutes(mux, store)
 		if imapConnector != nil {
-			imap.RegisterRetrieveRoute(mux, imapConnector)
+			imap.RegisterRetrieveRoute(mux, imapConnector, adapter.PutFile)
 		}
 		if personal != nil {
 			personal.RegisterRoutes(mux)
@@ -327,7 +310,7 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 	return &closingRunner{runner: runner, personal: personal, closers: closers}, nil
 }
 
-func buildDispatcher(config handlerconfig.Config) (egress.Dispatcher, dispatch.EmailSender, error) {
+func buildDispatcher(config handlerconfig.Config, broker *bbmb.Adapter) (egress.Dispatcher, dispatch.EmailSender, error) {
 	dispatcher := dispatch.Dispatcher{}
 	if config.SMTPHost != "" {
 		password := ""
@@ -358,10 +341,10 @@ func buildDispatcher(config handlerconfig.Config) (egress.Dispatcher, dispatch.E
 			return nil, nil, fmt.Errorf("missing Telegram bot token env var: %s", config.TelegramBotTokenEnv)
 		}
 		sender, err := dispatch.NewTelegramMessageSender(dispatch.TelegramConfig{
-			BotToken:              token,
-			APIBaseURL:            config.TelegramAPIBaseURL,
-			Timeout:               10 * time.Second,
-			AttachmentAllowedDirs: config.EgressAttachmentAllowedDirs,
+			BotToken:   token,
+			APIBaseURL: config.TelegramAPIBaseURL,
+			Timeout:    10 * time.Second,
+			GetFile:    broker.GetFile,
 		})
 		if err != nil {
 			return nil, nil, err

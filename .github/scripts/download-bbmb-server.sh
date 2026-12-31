@@ -3,8 +3,8 @@
 # directory given as the first argument.
 set -euo pipefail
 
-# Queue discovery requires BBMB v17. Upgrade the broker before this worker.
-BBMB_VERSION="v17"
+# The file store requires BBMB v22. Upgrade the broker before this worker.
+BBMB_VERSION="v22"
 
 dest="${1:?usage: download-bbmb-server.sh <dest-dir>}"
 base="https://github.com/EdwardSalkeld/bbmb/releases/download/${BBMB_VERSION}"

@@ -33,7 +33,11 @@ class DurableTasks(unittest.TestCase):
             wait_for_port("127.0.0.1", port)
             store = SQLiteStateStore(str(Path(root) / "worker.db"))
             collector = InboxCollector(
-                broker, store, WorkerActivityMonitor(store=store), 20
+                broker,
+                store,
+                WorkerActivityMonitor(store=store),
+                20,
+                workspace_root=Path("workspaces"),
             )
             task = _telegram_task(1)
             queue = WORK_QUEUE_PREFIX + task.work_item_id
@@ -91,7 +95,11 @@ class DurableTasks(unittest.TestCase):
             def worker():
                 store = SQLiteStateStore(str(Path(root) / "worker.db"))
                 return InboxCollector(
-                    broker, store, WorkerActivityMonitor(store=store), 2
+                    broker,
+                    store,
+                    WorkerActivityMonitor(store=store),
+                    2,
+                    workspace_root=Path("workspaces"),
                 )
 
             def available(count):
@@ -184,7 +192,12 @@ class DurableTasks(unittest.TestCase):
             wait_for_port("127.0.0.1", port)
             store = SQLiteStateStore(str(Path(root) / "worker.db"))
             collector = InboxCollector(
-                broker, store, WorkerActivityMonitor(store=store), 30, capacity=1
+                broker,
+                store,
+                WorkerActivityMonitor(store=store),
+                30,
+                capacity=1,
+                workspace_root=Path("workspaces"),
             )
 
             def publish(task):
@@ -214,7 +227,12 @@ class DurableTasks(unittest.TestCase):
             store.record_codex_quota({"ordinary_usage_allowed": True}, time.time() + 1)
             # A fresh manager starts at A and must skip it.
             collector = InboxCollector(
-                broker, store, WorkerActivityMonitor(store=store), 30, capacity=1
+                broker,
+                store,
+                WorkerActivityMonitor(store=store),
+                30,
+                capacity=1,
+                workspace_root=Path("workspaces"),
             )
             with patch.object(
                 broker, "pickup_json", wraps=broker.pickup_json

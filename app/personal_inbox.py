@@ -14,11 +14,13 @@ import re
 import subprocess
 import tempfile
 import urllib.error
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from dataclasses import dataclass
 
 from app import mail_text, typesafe
+from app.broker import FileUnavailable
 from app.typesafe import post
 from app.codex_usage import cli_usage, usage_sink
 from app.ledger_extraction import normalize_facts, scheduled_automatic_payment_date
@@ -236,33 +238,35 @@ LEDGER_EVIDENCE_SCHEMA = {
 }
 
 
+LEDGER_FILE_KEYS = frozenset({"pdf_files", "pdf_paths", "pdf_unavailable"})
+
+
 def extract_ledger(
-    task: dict[str, Any], *, jev_key: str, summary_model: str
+    task: dict[str, Any],
+    *,
+    jev_key: str,
+    summary_model: str,
+    get_file: Callable[[str], bytes],
 ) -> dict[str, Any]:
-    """Render bounded local PDF attachments for the vision model."""
-    paths = task.get("pdf_paths", [])
-    unavailable = task.get("pdf_unavailable", False)
-    if not isinstance(paths, list) or len(paths) > 3 or type(unavailable) is not bool:
+    """Render bounded PDF attachments for the vision model."""
+    files = task.get("pdf_files", [])
+    # Tasks queued before files moved to the broker name a path in a folder
+    # that is no longer shared.
+    unavailable = task.get("pdf_unavailable", False) or bool(task.get("pdf_paths"))
+    if not isinstance(files, list) or len(files) > 3 or type(unavailable) is not bool:
         raise ValueError("invalid ledger attachments")
-    root = os.environ.get("CHATTING_PERSONAL_PDF_ROOT", "")
     with tempfile.TemporaryDirectory() as directory:
         images: list[str] = []
         total_pages = 0
         try:
-            for index, raw in enumerate(paths):
-                if (
-                    not root
-                    or not isinstance(raw, str)
-                    or not re.fullmatch(r"[0-9a-f]{64}\.pdf", Path(raw).name)
-                ):
-                    raise ValueError("invalid PDF path")
-                path = Path(raw)
-                if (
-                    path.parent.resolve() != Path(root).resolve()
-                    or path.is_symlink()
-                    or path.stat().st_size > 10 * 1024 * 1024
-                ):
-                    raise ValueError("PDF outside attachment directory")
+            for index, uri in enumerate(files):
+                if not isinstance(uri, str):
+                    raise ValueError("invalid PDF URI")
+                data = get_file(uri)
+                if len(data) > 10 * 1024 * 1024:
+                    raise ValueError("PDF too large")
+                path = Path(directory) / f"source-{index}.pdf"
+                path.write_bytes(data)
                 info = subprocess.run(
                     ["pdfinfo", str(path)],
                     capture_output=True,
@@ -287,13 +291,13 @@ def extract_ledger(
                 if len(rendered) != int(match.group(1)):
                     raise ValueError("incomplete PDF rendering")
                 images.extend(str(page) for page in rendered)
-        except OSError, subprocess.SubprocessError, ValueError:
+        except FileUnavailable, OSError, subprocess.SubprocessError, ValueError:
             images = []
             unavailable = True
         result = _extract_ledger(
             task, jev_key=jev_key, summary_model=summary_model, images=images
         )
-        if unavailable and (paths or not result.get("fields", {}).get("amount")):
+        if unavailable and (files or not result.get("fields", {}).get("amount")):
             result["attachment_review"] = True
         return result
 
@@ -306,7 +310,7 @@ def _extract_ledger(
         {
             k: v
             for k, v in {**task, "kind": "personal_inbox.classify.v1"}.items()
-            if k not in {"pdf_paths", "pdf_unavailable"}
+            if k not in LEDGER_FILE_KEYS
         }
     )
     cleaned = mail_text.compact(mail["body"])

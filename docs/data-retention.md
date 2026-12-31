@@ -33,7 +33,7 @@ does not shorten the lifetime of the other stores.
 | `github_webhook_held`, `github_webhook_hold_outcomes` | Expire unresolved holds after the window. Keep the outcome for another window from resolution. |
 | `github_webhook_pending`, `github_webhook_observed_runs`, `github_webhook_watches`, `github_webhook_workflows` | Pending batches drain on processing. Watch and observation state support later event matching and deduplication. No general age sweep. |
 | `work_items`, `work_item_routes`, `work_item_telegram_topics`, `work_item_artifacts`, `task_assignments`, `telegram_chat_registry`, `instructions_updates` | Persistent routing, topic ownership, task identity and configuration generation. |
-| `telegram_attachment_ledger` and files | Separate file cleanup uses eligibility time or maximum age with an open-task guard. Deletion markers remain. |
+| Attachments in transit | Held by BBMB until its `--file-ttl` runs out. The worker's own copies stay in the work item's workspace. |
 | `secret_requests` and secret files | Links expire after 24 hours. Saved files need explicit removal after use. See [secrets](secrets.md). |
 | Personal inbox | `inbox_meta`, `inbox_messages`, `inbox_effects`, `inbox_digests`, `inbox_ledger_refs` and `inbox_ledger_candidates` live in a separate database. Effects, references and candidates prevent duplicate actions. |
 

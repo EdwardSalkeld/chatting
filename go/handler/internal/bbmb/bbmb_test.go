@@ -1,6 +1,7 @@
 package bbmb
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -24,7 +25,7 @@ func TestAdapterPublishJSONEnsuresQueueAndPublishesEncodedPayload(t *testing.T) 
 			if request.strings[0] != "chatting.tasks.v1" {
 				t.Fatalf("queue = %q", request.strings[0])
 			}
-			if request.strings[2] != checksum(request.strings[1]) {
+			if request.strings[2] != checksum([]byte(request.strings[1])) {
 				t.Fatalf("checksum = %q", request.strings[2])
 			}
 			return append([]byte{statusOK}, writeString("guid-1")...)
@@ -79,7 +80,7 @@ func TestAdapterPickupJSONReturnsObjectPayload(t *testing.T) {
 		payload := []byte{statusOK}
 		payload = append(payload, writeString("guid-egress-1")...)
 		payload = append(payload, writeString(`{"message_type":"chatting.egress.v2","sequence":0}`)...)
-		payload = append(payload, writeString(checksum(`{"message_type":"chatting.egress.v2","sequence":0}`))...)
+		payload = append(payload, writeString(checksum([]byte(`{"message_type":"chatting.egress.v2","sequence":0}`)))...)
 		return append(payload, writeString("receipt-1")...)
 	})
 	defer server.close()
@@ -163,7 +164,7 @@ func newPickupPayloadServer(t *testing.T, guid string, content string) *fakeServ
 		payload := []byte{statusOK}
 		payload = append(payload, writeString(guid)...)
 		payload = append(payload, writeString(content)...)
-		payload = append(payload, writeString(checksum(content))...)
+		payload = append(payload, writeString(checksum([]byte(content)))...)
 		return append(payload, writeString("receipt-1")...)
 	})
 }
@@ -223,6 +224,7 @@ type bbmbRequest struct {
 	strings        []string
 	timeoutSeconds int
 	waitSeconds    int
+	data           []byte
 }
 
 func parseRequest(command byte, payload []byte) (bbmbRequest, error) {
@@ -266,6 +268,11 @@ func parseRequest(command byte, payload []byte) (bbmbRequest, error) {
 				return request, err
 			}
 		}
+	case commandPutFile, commandGetFile:
+		if err := readNextString(); err != nil {
+			return request, err
+		}
+		request.data = payload[offset:]
 	default:
 		return request, errors.New("unknown command")
 	}
@@ -375,5 +382,54 @@ func TestAckRejectsStaleReceipt(t *testing.T) {
 	adapter := newTestAdapter(t, server.address)
 	if err := adapter.Ack(context.Background(), "jobs", "guid", "expired"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("stale ack: %v", err)
+	}
+}
+
+func TestAdapterStoresAndFetchesFiles(t *testing.T) {
+	data := []byte("binary\x00\xff")
+	getResponse := append([]byte{statusOK}, append(writeString(checksum(data)), data...)...)
+	server := newFakeServer(t, func(request bbmbRequest) []byte {
+		if request.command == commandPutFile {
+			if request.strings[0] != checksum(data) || !bytes.Equal(request.data, data) {
+				t.Errorf("put = %#v", request)
+			}
+			return append([]byte{statusOK}, writeString("FILE")...)
+		}
+		switch request.strings[0] {
+		case "FILE":
+			return getResponse
+		case "DAMAGED":
+			return append(getResponse, 'x')
+		case "EXPIRED":
+			return []byte{statusNotFound}
+		default:
+			return []byte{statusInternalError}
+		}
+	})
+	defer server.close()
+	adapter := newTestAdapter(t, server.address)
+	ctx := context.Background()
+
+	uri, err := adapter.PutFile(ctx, data)
+	if err != nil || uri != "bbmb://FILE" {
+		t.Fatalf("PutFile = %q, %v", uri, err)
+	}
+	if got, err := adapter.GetFile(ctx, uri); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("GetFile = %q, %v", got, err)
+	}
+	for uri, want := range map[string]error{
+		"bbmb://EXPIRED": ErrFileUnavailable,
+		"bbmb://DAMAGED": ErrFileUnavailable,
+		"bbmb://OTHER":   ErrServer,
+	} {
+		if _, err := adapter.GetFile(ctx, uri); !errors.Is(err, want) {
+			t.Errorf("GetFile(%s) = %v, want %v", uri, err, want)
+		}
+	}
+	if _, err := adapter.GetFile(ctx, "file:///etc/passwd"); err == nil {
+		t.Error("accepted a local path")
+	}
+	if _, err := adapter.PutFile(ctx, make([]byte, MaxFileSize+1)); !errors.Is(err, ErrMessageTooLarge) {
+		t.Errorf("oversized PutFile = %v", err)
 	}
 }

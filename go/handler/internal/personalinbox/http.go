@@ -74,7 +74,7 @@ func (service *Service) RegisterRoutes(mux *http.ServeMux) {
 		_ = json.NewEncoder(writer).Encode(effects)
 	})
 	// Agents investigating a ledger failure need the source document, but do not
-	// need the mailbox credential. Only stage PDFs already associated with a
+	// need the mailbox credential. Only store PDFs already associated with a
 	// known ledger-eligible inbox message; never accept a caller-supplied blob ID.
 	mux.HandleFunc("/api/personal-inbox/ledger-attachments", func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodPost {
@@ -100,17 +100,17 @@ func (service *Service) RegisterRoutes(mux *http.ServeMux) {
 			http.Error(writer, "ledger message unavailable", http.StatusNotFound)
 			return
 		}
-		paths, unavailable, reason, err := service.ledgerPDFsDetailed(request.Context(), messages[0])
+		files, unavailable, reason, err := service.ledgerPDFsDetailed(request.Context(), messages[0])
 		if err != nil {
-			http.Error(writer, "PDF staging unavailable", http.StatusServiceUnavailable)
+			http.Error(writer, "PDF storage unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		if unavailable {
-			http.Error(writer, "PDF staging unavailable: "+reason, http.StatusServiceUnavailable)
+			http.Error(writer, "PDF storage unavailable: "+reason, http.StatusServiceUnavailable)
 			return
 		}
 		writer.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(writer).Encode(map[string]any{"paths": paths})
+		_ = json.NewEncoder(writer).Encode(map[string]any{"files": files})
 	})
 	service.registerCandidateRoutes(mux)
 }

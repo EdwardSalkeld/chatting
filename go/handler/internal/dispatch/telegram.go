@@ -7,40 +7,37 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"mime"
 	"mime/multipart"
 	"net/http"
-	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/EdwardSalkeld/chatting/go/handler/internal/bbmb"
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/contracts"
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/telegramhttp"
 )
 
 const telegramParseMode = "HTML"
 
+// GetFileFunc fetches a file stored in the broker.
+type GetFileFunc func(ctx context.Context, uri string) ([]byte, error)
+
 type TelegramConfig struct {
 	BotToken   string
 	APIBaseURL string
 	Timeout    time.Duration
 	HTTPClient *http.Client
-	// AttachmentAllowedDirs constrains which local files may be sent as
-	// attachments. The path in an outbound attachment is caller-controlled
-	// (the executor via app.main_reply), so without this a caller could make
-	// the handler read and exfiltrate an arbitrary file. Empty means no file
-	// attachment is permitted (fail closed).
-	AttachmentAllowedDirs []string
+	// GetFile fetches an attachment by URI. Without it no attachment can be sent.
+	GetFile GetFileFunc
 }
 
 type TelegramMessageSender struct {
-	botToken              string
-	apiBaseURL            string
-	client                *http.Client
-	attachmentAllowedDirs []string
+	botToken   string
+	apiBaseURL string
+	client     *http.Client
+	getFile    GetFileFunc
 }
 
 func NewTelegramMessageSender(config TelegramConfig) (*TelegramMessageSender, error) {
@@ -61,19 +58,11 @@ func NewTelegramMessageSender(config TelegramConfig) (*TelegramMessageSender, er
 	if client == nil {
 		client = telegramhttp.NewClient(timeout)
 	}
-	allowedDirs := make([]string, 0, len(config.AttachmentAllowedDirs))
-	for _, dir := range config.AttachmentAllowedDirs {
-		trimmed := strings.TrimSpace(dir)
-		if trimmed == "" {
-			continue
-		}
-		allowedDirs = append(allowedDirs, filepath.Clean(trimmed))
-	}
 	return &TelegramMessageSender{
-		botToken:              config.BotToken,
-		apiBaseURL:            strings.TrimRight(config.APIBaseURL, "/"),
-		client:                client,
-		attachmentAllowedDirs: allowedDirs,
+		botToken:   config.BotToken,
+		apiBaseURL: strings.TrimRight(config.APIBaseURL, "/"),
+		client:     client,
+		getFile:    config.GetFile,
 	}, nil
 }
 
@@ -104,11 +93,14 @@ func (sender *TelegramMessageSender) SendWithResult(ctx context.Context, target 
 		return sender.sendText(ctx, target, *message.Body, topicID)
 	}
 
-	file, fileName, err := openTelegramAttachment(message.Attachment.URI, sender.attachmentAllowedDirs)
+	file, err := sender.fetchAttachment(ctx, message.Attachment.URI)
 	if err != nil {
 		return TelegramSendResult{}, err
 	}
-	defer file.Close()
+	fileName := "attachment"
+	if message.Attachment.Name != nil {
+		fileName = *message.Attachment.Name
+	}
 	method := telegramAPIMethodForAttachment(fileName)
 	fileField := "document"
 	if method == "sendPhoto" {
@@ -272,7 +264,7 @@ func (sender *TelegramMessageSender) postJSON(ctx context.Context, method string
 	return sender.do(request)
 }
 
-func (sender *TelegramMessageSender) postMultipart(ctx context.Context, method string, payload map[string]string, fileField string, fileName string, file io.ReadSeeker) (telegramAPIResponse, error) {
+func (sender *TelegramMessageSender) postMultipart(ctx context.Context, method string, payload map[string]string, fileField string, fileName string, file []byte) (telegramAPIResponse, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	for key, value := range payload {
@@ -280,22 +272,18 @@ func (sender *TelegramMessageSender) postMultipart(ctx context.Context, method s
 			return telegramAPIResponse{}, err
 		}
 	}
-	// The caption fallback sends the same file a second time.
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return telegramAPIResponse{}, err
-	}
 	mimeType := mime.TypeByExtension(filepath.Ext(fileName))
 	if mimeType == "" {
 		mimeType = "application/octet-stream"
 	}
 	part, err := writer.CreatePart(map[string][]string{
-		"Content-Disposition": {fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fileField, fileName)},
+		"Content-Disposition": {multipart.FileContentDisposition(fileField, fileName)},
 		"Content-Type":        {mimeType},
 	})
 	if err != nil {
 		return telegramAPIResponse{}, err
 	}
-	if _, err := io.Copy(part, file); err != nil {
+	if _, err := part.Write(file); err != nil {
 		return telegramAPIResponse{}, err
 	}
 	if err := writer.Close(); err != nil {
@@ -333,90 +321,20 @@ func (sender *TelegramMessageSender) methodURL(method string) string {
 	return sender.apiBaseURL + "/bot" + sender.botToken + "/" + method
 }
 
-// openTelegramAttachment opens the file an attachment URI names and returns it
-// with its base name, provided it sits inside one of allowedDirs.
-func openTelegramAttachment(rawURI string, allowedDirs []string) (*os.File, string, error) {
-	parsed, err := url.Parse(rawURI)
+// fetchAttachment only accepts files stored in the broker. The URI comes from
+// the agent, so opening a local path would let it read the handler's files.
+func (sender *TelegramMessageSender) fetchAttachment(ctx context.Context, uri string) ([]byte, error) {
+	if sender.getFile == nil || !strings.HasPrefix(uri, bbmb.FileScheme) {
+		return nil, errors.New("telegram_attachment_unsupported_uri")
+	}
+	file, err := sender.getFile(ctx, uri)
+	if errors.Is(err, bbmb.ErrFileUnavailable) {
+		return nil, errors.New("telegram_attachment_missing")
+	}
 	if err != nil {
-		return nil, "", errors.New("telegram_attachment_unsupported_uri")
-	}
-	var path string
-	switch parsed.Scheme {
-	case "":
-		path = rawURI
-	case "file":
-		unescaped, err := url.PathUnescape(parsed.Path)
-		if err != nil {
-			return nil, "", errors.New("telegram_attachment_unsupported_uri")
-		}
-		path = unescaped
-		if parsed.Host != "" {
-			path = "//" + parsed.Host + path
-		}
-	default:
-		return nil, "", errors.New("telegram_attachment_unsupported_uri")
-	}
-	if !filepath.IsAbs(path) {
-		return nil, "", errors.New("telegram_attachment_path_not_absolute")
-	}
-	// The path is caller-controlled, so confine it to an allowlisted directory
-	// before touching the filesystem — otherwise a caller could have the handler
-	// read and send an arbitrary file. Cleaning first collapses any ".." so the
-	// containment check can't be walked out of.
-	cleaned := filepath.Clean(path)
-	reason := "telegram_attachment_path_not_allowed"
-	for _, dir := range allowedDirs {
-		rel, ok := relativeToAllowedDir(cleaned, dir)
-		if !ok {
-			continue
-		}
-		file, err := openWithinDir(dir, rel)
-		if err == nil {
-			return file, filepath.Base(cleaned), nil
-		}
-		if errors.Is(err, fs.ErrNotExist) {
-			reason = "telegram_attachment_missing"
-		}
-	}
-	return nil, "", errors.New(reason)
-}
-
-// openWithinDir opens rel beneath dir. A lexical check alone would let a
-// symlink inside dir expose a file elsewhere; os.Root refuses any link that
-// leads out of dir, and holds that through the open itself, so swapping a
-// path component after the check gains nothing. Directories report as missing.
-func openWithinDir(dir string, rel string) (*os.File, error) {
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	defer root.Close()
-	file, err := root.Open(rel)
-	if err != nil {
-		return nil, err
-	}
-	info, err := file.Stat()
-	if err != nil || info.IsDir() {
-		file.Close()
-		return nil, fs.ErrNotExist
+		return nil, notSentError{errors.New("telegram_attachment_fetch_failed")}
 	}
 	return file, nil
-}
-
-// relativeToAllowedDir returns cleaned (already filepath.Clean'd and absolute)
-// relative to dir, and whether it sits inside dir.
-func relativeToAllowedDir(cleaned string, dir string) (string, bool) {
-	rel, err := filepath.Rel(dir, cleaned)
-	if err != nil {
-		return "", false
-	}
-	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", false
-	}
-	if filepath.IsAbs(rel) {
-		return "", false
-	}
-	return rel, true
 }
 
 func telegramAPIMethodForAttachment(filePath string) string {

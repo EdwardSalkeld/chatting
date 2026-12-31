@@ -318,6 +318,7 @@ func TestStartupRetryStopsOnCancellation(t *testing.T) {
 type fakeBroker struct {
 	ensured   []string
 	published []publishCall
+	files     []string
 }
 
 func (broker *fakeBroker) EnsureQueue(ctx context.Context, queueName string) error {
@@ -328,6 +329,11 @@ func (broker *fakeBroker) EnsureQueue(ctx context.Context, queueName string) err
 func (broker *fakeBroker) PublishJSON(ctx context.Context, queueName string, payload map[string]any) (string, error) {
 	broker.published = append(broker.published, publishCall{queue: queueName, payload: payload})
 	return "guid-published", nil
+}
+
+func (broker *fakeBroker) PutFile(ctx context.Context, data []byte) (string, error) {
+	broker.files = append(broker.files, string(data))
+	return "bbmb://" + string(data), nil
 }
 
 type fakeIngressState struct {
@@ -366,14 +372,6 @@ func (state *fakeIngressState) AssignTask(ctx context.Context, taskMessage contr
 	}
 	taskMessage.WorkItemID = "item_assigned"
 	return taskMessage, nil
-}
-
-func (state *fakeIngressState) RecordTelegramTaskAttachments(ctx context.Context, taskMessage contracts.TaskQueueMessage, attachmentRootDir string) (int, error) {
-	return 0, nil
-}
-
-func (state *fakeIngressState) CleanupTelegramAttachmentsForRuntime(ctx context.Context, attachmentRootDir string, notAfter time.Time, maxAgeCutoff time.Time) error {
-	return nil
 }
 
 type fakeAckingConnector struct {
@@ -452,5 +450,40 @@ func TestPublishRoutesByAssignedWorkItem(t *testing.T) {
 	}
 	if len(broker.published) != 1 || broker.published[0].queue != "chatting.tasks.v2.item_assigned" {
 		t.Fatalf("unexpected work queue: %#v", broker.published)
+	}
+}
+
+func TestAttachmentsAreStoredOncePerAcceptedEvent(t *testing.T) {
+	broker := &fakeBroker{}
+	state := newFakeIngressState()
+	envelope := heartbeat.BuildEnvelope(1, time.Now())
+	envelope.Source = "im"
+	envelope.ReplyChannel = contracts.ReplyChannel{Type: "telegram", Target: "1"}
+	name := "report.pdf"
+	envelope.Attachments = []contracts.AttachmentRef{{Name: &name, Data: []byte("pdf")}, {URI: "file:///already/stored"}}
+	runner, err := NewRunner(handlerconfig.Defaults(), broker, state, []Connector{&fakeAckingConnector{envelopes: []contracts.TaskEnvelope{envelope}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The second poll returns the same event, as a mailbox does until its ack.
+	for range 2 {
+		if _, err := runner.PublishIngress(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !reflect.DeepEqual(broker.files, []string{"pdf"}) || len(broker.published) != 1 {
+		t.Fatalf("files = %q, published = %d", broker.files, len(broker.published))
+	}
+	raw, err := json.Marshal(broker.published[0].payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := contracts.DecodeTaskQueueMessage(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []contracts.AttachmentRef{{URI: "bbmb://pdf", Name: &name}, {URI: "file:///already/stored"}}
+	if !reflect.DeepEqual(task.Envelope.Attachments, want) {
+		t.Fatalf("attachments = %#v", task.Envelope.Attachments)
 	}
 }

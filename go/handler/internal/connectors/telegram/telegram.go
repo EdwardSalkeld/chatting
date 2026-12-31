@@ -10,9 +10,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"os"
 	"path"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,7 +43,6 @@ type Config struct {
 	AllowedChatIDs     []string
 	AllowedChannelIDs  []string
 	ContextRefs        []string
-	AttachmentRootDir  string
 	RequestTimeout     time.Duration
 	HTTPClient         HTTPClient
 	ObserveChat        ObserveChatFunc
@@ -338,7 +335,7 @@ func (connector *Connector) buildDisallowedTelegramNoticeEnvelope(
 }
 
 func (connector *Connector) buildEnvelope(ctx context.Context, updateID int64, message telegramMessage, chatID string, actor *string) (*contracts.TaskEnvelope, error) {
-	attachments, err := connector.extractAttachments(ctx, updateID, message)
+	attachments, err := connector.extractAttachments(ctx, message)
 	attachmentUnavailable := false
 	if err != nil {
 		var fetchErr *attachmentFetchError
@@ -425,9 +422,9 @@ func (connector *Connector) buildEnvelope(ctx context.Context, updateID int64, m
 	}, nil
 }
 
-func (connector *Connector) extractAttachments(ctx context.Context, updateID int64, message telegramMessage) ([]contracts.AttachmentRef, error) {
+func (connector *Connector) extractAttachments(ctx context.Context, message telegramMessage) ([]contracts.AttachmentRef, error) {
 	if message.Document != nil {
-		return connector.extractDocumentAttachment(ctx, updateID, message.MessageID, *message.Document)
+		return connector.extractDocumentAttachment(ctx, *message.Document)
 	}
 	if len(message.Photo) == 0 {
 		return []contracts.AttachmentRef{}, nil
@@ -440,60 +437,22 @@ func (connector *Connector) extractAttachments(ctx context.Context, updateID int
 	if err != nil {
 		return nil, err
 	}
-	suffix := filepath.Ext(metadata.FilePath)
-	if suffix == "" {
-		suffix = ".jpg"
-	}
-	uniqueFragment := strings.TrimSpace(photo.FileUniqueID)
-	if uniqueFragment == "" {
-		uniqueFragment = photo.FileID
-	}
-	localName := fmt.Sprintf(
-		"telegram-%d-%d-%s%s",
-		updateID,
-		message.MessageID,
-		safePathFragment(uniqueFragment),
-		suffix,
-	)
-	rootDir := connector.config.AttachmentRootDir
-	if strings.TrimSpace(rootDir) == "" {
-		rootDir = filepath.Join(os.TempDir(), "chatting-telegram-attachments")
-	}
-	destination, err := filepath.Abs(filepath.Join(rootDir, localName))
+	raw, err := connector.fetchRaw(ctx, connector.buildFileDownloadURL(metadata.FilePath))
 	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-		return nil, err
-	}
-	fileURL := connector.buildFileDownloadURL(metadata.FilePath)
-	raw, err := connector.fetchRaw(ctx, fileURL)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(destination, raw, 0o644); err != nil {
-		return nil, err
-	}
-	// The worker/executor runs as a different OS user than the handler in the
-	// split deployment, so it must be able to read a file it never wrote.
-	// os.WriteFile's mode is masked by the process umask (the handler runs
-	// UMask=0077), which would leave the file 0600 and unreadable by the
-	// worker. An explicit Chmod is not subject to the umask, so force the
-	// readable mode here.
-	if err := os.Chmod(destination, 0o644); err != nil {
 		return nil, err
 	}
 	name := path.Base(metadata.FilePath)
 	if name == "." || name == "/" {
-		name = filepath.Base(destination)
+		name = "photo"
 	}
-	return []contracts.AttachmentRef{{
-		URI:  (&url.URL{Scheme: "file", Path: filepath.ToSlash(destination)}).String(),
-		Name: &name,
-	}}, nil
+	// Image viewers, including the agent's, go by the extension.
+	if path.Ext(name) == "" {
+		name += ".jpg"
+	}
+	return []contracts.AttachmentRef{{Name: &name, Data: raw}}, nil
 }
 
-func (connector *Connector) extractDocumentAttachment(ctx context.Context, updateID int64, messageID int64, document telegramDocument) ([]contracts.AttachmentRef, error) {
+func (connector *Connector) extractDocumentAttachment(ctx context.Context, document telegramDocument) ([]contracts.AttachmentRef, error) {
 	if strings.TrimSpace(document.FileID) == "" {
 		return nil, errors.New("telegram_document_missing_file_id")
 	}
@@ -504,33 +463,6 @@ func (connector *Connector) extractDocumentAttachment(ctx context.Context, updat
 	if err != nil {
 		return nil, err
 	}
-	displayName := telegramDocumentName(document, metadata.FilePath)
-	suffix := filepath.Ext(displayName)
-	if suffix == "" {
-		suffix = filepath.Ext(metadata.FilePath)
-	}
-	uniqueFragment := strings.TrimSpace(document.FileUniqueID)
-	if uniqueFragment == "" {
-		uniqueFragment = document.FileID
-	}
-	localName := fmt.Sprintf(
-		"telegram-%d-%d-%s%s",
-		updateID,
-		messageID,
-		safePathFragment(uniqueFragment),
-		suffix,
-	)
-	rootDir := connector.config.AttachmentRootDir
-	if strings.TrimSpace(rootDir) == "" {
-		rootDir = filepath.Join(os.TempDir(), "chatting-telegram-attachments")
-	}
-	destination, err := filepath.Abs(filepath.Join(rootDir, localName))
-	if err != nil {
-		return nil, err
-	}
-	if err := os.MkdirAll(filepath.Dir(destination), 0o755); err != nil {
-		return nil, err
-	}
 	raw, err := connector.fetchRaw(ctx, connector.buildFileDownloadURL(metadata.FilePath))
 	if err != nil {
 		return nil, err
@@ -538,16 +470,8 @@ func (connector *Connector) extractDocumentAttachment(ctx context.Context, updat
 	if int64(len(raw)) > telegramBotDownloadLimitBytes {
 		return nil, errors.New("telegram_document_too_large")
 	}
-	if err := os.WriteFile(destination, raw, 0o644); err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(destination, 0o644); err != nil {
-		return nil, err
-	}
-	return []contracts.AttachmentRef{{
-		URI:  (&url.URL{Scheme: "file", Path: filepath.ToSlash(destination)}).String(),
-		Name: &displayName,
-	}}, nil
+	displayName := telegramDocumentName(document, metadata.FilePath)
+	return []contracts.AttachmentRef{{Name: &displayName, Data: raw}}, nil
 }
 
 func (connector *Connector) resolveFileMetadata(ctx context.Context, fileID string) (telegramFileMetadata, error) {
@@ -891,23 +815,4 @@ func formatDocumentContent(document telegramDocument, downloaded bool) string {
 		return "[document not downloaded: " + name + " exceeds Telegram's 20 MB bot download limit]"
 	}
 	return "[document not downloaded: " + name + "]"
-}
-
-func safePathFragment(value string) string {
-	var builder strings.Builder
-	for _, character := range value {
-		if (character >= 'a' && character <= 'z') ||
-			(character >= 'A' && character <= 'Z') ||
-			(character >= '0' && character <= '9') ||
-			character == '-' ||
-			character == '_' {
-			builder.WriteRune(character)
-		} else {
-			builder.WriteByte('_')
-		}
-	}
-	if builder.Len() == 0 {
-		return "attachment"
-	}
-	return builder.String()
 }

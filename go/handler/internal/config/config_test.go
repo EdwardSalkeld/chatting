@@ -44,7 +44,6 @@ func TestLoadMapsEveryKey(t *testing.T) {
 		"imap_password_env": "IMAP_PASSWORD",
 		"imap_mailbox": "Tasks",
 		"imap_search": "ALL",
-		"imap_attachment_dir": "/srv/imap-attachments",
 		"imap_use_ssl": false,
 		"smtp_host": "smtp.example.com",
 		"smtp_port": 587,
@@ -59,7 +58,6 @@ func TestLoadMapsEveryKey(t *testing.T) {
 		"telegram_poll_timeout_seconds": 12,
 		"telegram_allowed_chat_ids": ["12345"],
 		"telegram_allowed_channel_ids": ["-100999"],
-		"telegram_attachment_dir": "/tmp/telegram-attachments",
 		"telegram_context_refs": ["repo:/workspace/telegram"]
 	}`))
 	if err != nil {
@@ -89,7 +87,6 @@ func TestLoadMapsEveryKey(t *testing.T) {
 	want.IMAPPasswordEnv = "IMAP_PASSWORD"
 	want.IMAPMailbox = "Tasks"
 	want.IMAPSearch = "ALL"
-	want.IMAPAttachmentDir = "/srv/imap-attachments"
 	want.IMAPUseSSL = false
 	want.SMTPHost = "smtp.example.com"
 	want.SMTPPort = 587
@@ -104,7 +101,6 @@ func TestLoadMapsEveryKey(t *testing.T) {
 	want.TelegramPollTimeoutSeconds = 12
 	want.TelegramAllowedChatIDs = []string{"12345"}
 	want.TelegramAllowedChannelIDs = []string{"-100999"}
-	want.TelegramAttachmentDir = "/tmp/telegram-attachments"
 	want.TelegramContextRefs = []string{"repo:/workspace/telegram"}
 	if !reflect.DeepEqual(config, want) {
 		t.Fatalf("config = %#v, want %#v", config, want)

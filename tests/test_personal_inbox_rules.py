@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.fake_files import FakeFileBroker
 from app.personal_inbox import TRIAGE_QUESTIONS, classify
 from app.worker.personal_inbox import process_one
 from app.worker.owner_rules import RulesSnapshot, load_rules
@@ -163,7 +164,7 @@ class RulesRuntimeTests(unittest.TestCase):
             "CREATE TABLE classifications (id TEXT PRIMARY KEY, fingerprint TEXT, result TEXT)"
         )
 
-        class Broker:
+        class Broker(FakeFileBroker):
             def pickup_json(self, *args, **kwargs):
                 return PickedMessage(receipt="receipt-1", guid="g", payload=mail_task())
 

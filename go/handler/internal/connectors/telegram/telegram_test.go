@@ -5,8 +5,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -166,7 +164,7 @@ func TestAttachmentFailureRetriesWithoutLosingUpdates(t *testing.T) {
 				t.Fatal("unexpected request")
 				return nil, nil
 			}}
-			c, err := New(Config{BotToken: "token", HTTPClient: client, Now: func() time.Time { return now }, AttachmentRootDir: t.TempDir()})
+			c, err := New(Config{BotToken: "token", HTTPClient: client, Now: func() time.Time { return now }})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -213,7 +211,7 @@ func TestUnavailableAttachmentStopsBlockingLaterMessages(t *testing.T) {
 				response.StatusCode = http.StatusBadRequest
 				return response, nil
 			}}
-			c, err := New(Config{BotToken: "token", HTTPClient: client, Now: func() time.Time { return now }, AttachmentRootDir: t.TempDir()})
+			c, err := New(Config{BotToken: "token", HTTPClient: client, Now: func() time.Time { return now }})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -418,9 +416,8 @@ func TestPollBuildsInternalNoticesForDisallowedChannelAndGroup(t *testing.T) {
 	}
 }
 
-func TestPollDownloadsAttachmentsReadableByWorker(t *testing.T) {
-	dir := t.TempDir()
-	envelopes, _ := pollUpdates(t, Config{AttachmentRootDir: dir}, `[
+func TestPollDownloadsAttachments(t *testing.T) {
+	envelopes, _ := pollUpdates(t, Config{}, `[
 		{"update_id": 3001, "message": {"message_id": 77, "date": 1779345600, "chat": {"id": 12345, "type": "private"}, "caption": "leaf spot", "photo": [
 			{"file_id": "small", "file_unique_id": "small-unique", "width": 90, "height": 60, "file_size": 10},
 			{"file_id": "large", "file_unique_id": "large/unique", "width": 900, "height": 600, "file_size": 100}
@@ -431,35 +428,23 @@ func TestPollDownloadsAttachmentsReadableByWorker(t *testing.T) {
 		}}}
 	]`, map[string][2]string{
 		"large": {"photos/leaf.jpg", "jpeg-bytes"},
-		"only":  {"photos/photo.jpg", "jpeg-bytes"},
+		"only":  {"photos/photo", "jpeg-bytes"},
 		"doc":   {"documents/file_42.dat", "pdf-file-bytes"},
 	})
 	if len(envelopes) != 3 {
 		t.Fatalf("envelopes = %#v", envelopes)
 	}
-	for i, want := range []struct{ content, name, file, body string }{
-		{"leaf spot", "leaf.jpg", "telegram-3001-77-large_unique.jpg", "jpeg-bytes"},
-		{"[photo attached]", "photo.jpg", "", ""},
-		{"[document attached: quarterly-report.pdf]", "quarterly-report.pdf", "telegram-3003-79-document_unique.pdf", "pdf-file-bytes"},
+	for i, want := range []struct{ content, name, body string }{
+		{"leaf spot", "leaf.jpg", "jpeg-bytes"},
+		{"[photo attached]", "photo.jpg", "jpeg-bytes"},
+		{"[document attached: quarterly-report.pdf]", "quarterly-report.pdf", "pdf-file-bytes"},
 	} {
 		envelope := envelopes[i]
 		if envelope.Content != want.content || len(envelope.Attachments) != 1 || deref(envelope.Attachments[0].Name) != want.name {
 			t.Fatalf("envelope %d = %#v", i, envelope)
 		}
-		if want.file == "" {
-			continue
-		}
-		if envelope.Attachments[0].URI != "file://"+filepath.Join(dir, want.file) {
-			t.Fatalf("attachment URI = %q", envelope.Attachments[0].URI)
-		}
-		path := filepath.Join(dir, want.file)
-		if raw, err := os.ReadFile(path); err != nil || string(raw) != want.body {
-			t.Fatalf("downloaded %q, %v", raw, err)
-		}
-		// The worker runs as a separate OS user, so the attachment must be
-		// readable beyond the owner (see extractAttachments).
-		if info, err := os.Stat(path); err != nil || info.Mode().Perm()&0o044 != 0o044 {
-			t.Fatalf("attachment mode = %v, %v; want group/other readable", info, err)
+		if attachment := envelope.Attachments[0]; string(attachment.Data) != want.body || attachment.URI != "" {
+			t.Fatalf("attachment = %#v", attachment)
 		}
 	}
 }

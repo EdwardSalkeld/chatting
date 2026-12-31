@@ -1,10 +1,13 @@
 package imap
 
 import (
+	"context"
 	"encoding/json"
 	"mime"
 	"net/http"
 	"time"
+
+	"github.com/EdwardSalkeld/chatting/go/handler/internal/contracts"
 )
 
 func isLocalJSONRequest(r *http.Request) bool {
@@ -13,8 +16,9 @@ func isLocalJSONRequest(r *http.Request) bool {
 }
 
 // RegisterRetrieveRoute exposes a read-only fetch for a known ingress envelope ID.
+// It returns attachments as references stored with putFile.
 // Register only on the worker-facing loopback server, never the public UI.
-func RegisterRetrieveRoute(mux *http.ServeMux, connector *Connector) {
+func RegisterRetrieveRoute(mux *http.ServeMux, connector *Connector, putFile func(context.Context, []byte) (string, error)) {
 	mux.HandleFunc("/api/imap/list", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -83,6 +87,11 @@ func RegisterRetrieveRoute(mux *http.ServeMux, connector *Connector) {
 		envelope, err := connector.Retrieve(r.Context(), input.ID)
 		if err != nil {
 			http.Error(w, "message retrieval failed", http.StatusBadGateway)
+			return
+		}
+		envelope, err = contracts.StoreAttachments(r.Context(), envelope, putFile)
+		if err != nil {
+			http.Error(w, "attachment storage failed", http.StatusBadGateway)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

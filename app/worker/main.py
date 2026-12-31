@@ -45,6 +45,7 @@ from app.worker.runtime import (
 
 WORKER_CONFIG_PATH_ENV_VAR = "CHATTING_WORKER_CONFIG_PATH"
 WORKER_DB_PATH_ENV_VAR = "CHATTING_WORKER_DB_PATH"
+DEFAULT_BBMB_ADDRESS = "127.0.0.1:9876"
 LOGGER = logging.getLogger(__name__)
 ALLOWED_WORKER_CONFIG_KEYS = frozenset(
     {
@@ -211,6 +212,14 @@ def _build_executor(
     )
 
 
+def _workspace_root(config: dict[str, object]) -> Path:
+    root = config.get("workspace_root") or (
+        Path(str(config.get("codex_working_dir") or Path.cwd()))
+        / ".chatting-workspaces"
+    )
+    return Path(str(root)).resolve()
+
+
 def _build_executor_env(
     config_path: str | None, environ: Mapping[str, str]
 ) -> dict[str, str] | None:
@@ -244,7 +253,7 @@ def main() -> int:
     )
     bbmb_address = _resolve_str(
         config.get("bbmb_address"),
-        default_value="127.0.0.1:9876",
+        default_value=DEFAULT_BBMB_ADDRESS,
         setting_name="bbmb_address",
     )
     handler_egress_url = _resolve_str(
@@ -322,19 +331,12 @@ def main() -> int:
         )
     )
     activity_monitor = WorkerActivityMonitor(store=store)
+    workspace_root = _workspace_root(config)
     activity_server: WorkerActivityServer = start_worker_activity_server(
         host=DEFAULT_ACTIVITY_HOST,
         port=activity_port,
         monitor=activity_monitor,
-        secret_workspace_root=Path(
-            str(
-                config.get("workspace_root")
-                or (
-                    Path(str(config.get("codex_working_dir") or Path.cwd()))
-                    / ".chatting-workspaces"
-                )
-            )
-        ).resolve(),
+        secret_workspace_root=workspace_root,
     )
     broker = BBMBQueueAdapter(address=bbmb_address)
     broker.ensure_queue(TASK_QUEUE_NAME)
@@ -345,6 +347,7 @@ def main() -> int:
         store=store,
         activity_monitor=activity_monitor,
         pickup_timeout_seconds=max(20, poll_timeout_seconds),
+        workspace_root=workspace_root,
         capacity=executor_pool_size,
         notification_triage=notification_triage_from_environment(db_path),
     )
@@ -363,13 +366,9 @@ def main() -> int:
     if config.get("instructions_repo"):
         from app.worker.workspace_instructions import UpdatePoller
 
-        workspace_root = config.get("workspace_root") or (
-            Path(str(config.get("codex_working_dir") or Path.cwd()))
-            / ".chatting-workspaces"
-        )
         updater = UpdatePoller(
             str(config["instructions_repo"]),
-            Path(str(workspace_root)),
+            workspace_root,
             handler_egress_url,
         )
     try:

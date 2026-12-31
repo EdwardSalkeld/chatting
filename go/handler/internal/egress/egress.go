@@ -43,7 +43,6 @@ type Engine struct {
 	state           State
 	dispatcher      Dispatcher
 	allowedChannels map[string]bool
-	onCompletion    func(context.Context, contracts.EgressQueueMessage) error
 	onDrop          func(context.Context, contracts.EgressQueueMessage, string)
 	now             func() time.Time
 	// retryAt holds when a channel that just failed temporarily may be tried
@@ -63,8 +62,6 @@ var errUpstreamUnavailable = errors.New("upstream_unavailable")
 
 type Config struct {
 	AllowedChannels []string
-	// OnCompletion runs once a task's completion event has been applied.
-	OnCompletion func(context.Context, contracts.EgressQueueMessage) error
 	// OnDrop is invoked whenever the engine drops an egress message for an
 	// error-class reason (bad payload, unknown task, disallowed channel, dispatch
 	// failure). Dropping is treated as an operational error, so the engine always
@@ -89,7 +86,6 @@ func New(state State, dispatcher Dispatcher, config Config) (*Engine, error) {
 		state:           state,
 		dispatcher:      dispatcher,
 		allowedChannels: allowedChannels,
-		onCompletion:    config.OnCompletion,
 		onDrop:          config.OnDrop,
 		now:             time.Now,
 		retryAt:         map[string]time.Time{},
@@ -297,11 +293,6 @@ func (engine *Engine) Flush(ctx context.Context, taskID string) (Result, error) 
 			// strand an open task if a later write fails.
 			if err := engine.state.CompleteStagedEvent(ctx, message.TaskID, message.EnvelopeID, message.TraceID, message.EventID); err != nil {
 				return Result{}, err
-			}
-			if engine.onCompletion != nil {
-				if err := engine.onCompletion(ctx, message); err != nil {
-					return Result{}, err
-				}
 			}
 			return Result{Status: StatusCompleted}, nil
 		}

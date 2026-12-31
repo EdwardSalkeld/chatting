@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -104,16 +103,12 @@ func TestTelegramLongMessagesAndCaptions(t *testing.T) {
 				})
 			}))
 			defer server.Close()
-			dir := t.TempDir()
 			message := contracts.OutboundMessage{Channel: "telegram", Target: "1", Body: &test.body, Metadata: map[string]any{"message_thread_id": 7}}
 			if test.attach {
-				path := filepath.Join(dir, "photo.png")
-				if err := os.WriteFile(path, []byte("image"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				message.Attachment = &contracts.AttachmentRef{URI: path}
+				name := "photo.png"
+				message.Attachment = &contracts.AttachmentRef{URI: "bbmb://photo", Name: &name}
 			}
-			result, err := newTestTelegramSender(t, server.URL, dir).SendWithResult(context.Background(), "1", message)
+			result, err := newTestTelegramSender(t, server.URL).SendWithResult(context.Background(), "1", message)
 			if (err != nil) != (test.failAt > 0) || result.MessageID != test.wantID {
 				t.Fatalf("result = %+v, err = %v", result, err)
 			}

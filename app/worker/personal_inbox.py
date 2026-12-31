@@ -30,6 +30,7 @@ from app.state import SQLiteStateStore
 from app.personal_inbox import (
     CodexQuotaExhausted,
     DEAD_QUEUE,
+    LEDGER_FILE_KEYS,
     RESULTS_QUEUE,
     TASKS_QUEUE,
     classify,
@@ -44,7 +45,12 @@ LEDGER_MAX_ATTEMPTS = 3
 
 
 def prepare(
-    task: object, *, jev_key: str, summary_model: str, rules_repo: str = ""
+    task: object,
+    *,
+    jev_key: str,
+    summary_model: str,
+    get_file: Callable[[str], bytes],
+    rules_repo: str = "",
 ) -> tuple[str, Callable[[], dict[str, Any]]] | None:
     """The cache key and the work for one task, or None if it is not ours."""
     if not isinstance(task, dict):
@@ -55,7 +61,7 @@ def prepare(
             {
                 k: v
                 for k, v in {**task, "kind": "personal_inbox.classify.v1"}.items()
-                if k not in {"pdf_paths", "pdf_unavailable"}
+                if k not in LEDGER_FILE_KEYS
             }
         )
         return "ledger:" + task["message_id"], lambda: diagnostics.at_stage(
@@ -64,6 +70,7 @@ def prepare(
             task,
             jev_key=jev_key,
             summary_model=summary_model,
+            get_file=get_file,
         )
     if kind == "personal_inbox.classify.v1":
         validate_task(task)
@@ -172,6 +179,7 @@ def _process_one(
             picked.payload,
             jev_key=jev_key,
             summary_model=summary_model,
+            get_file=broker.get_file,
             rules_repo=rules_repo,
         )
     except (ValueError, TypeError, KeyError) as error:
