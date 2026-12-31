@@ -12,6 +12,7 @@ Replies go out over SMTP.
 - `imap_password_env` (default `CHATTING_IMAP_PASSWORD`)
 - `imap_mailbox` (default `INBOX`)
 - `imap_search` (default `UNSEEN`)
+- `imap_attachment_dir` (optional; defaults to the handler's temporary directory). Configure a directory shared with and readable by the worker when the processes use separate filesystems or private temporary directories.
 - `smtp_host`, `smtp_port` (default `465`), `smtp_username`, `smtp_from`
 - `smtp_use_ssl` (default `true`: implicit TLS)
 - `smtp_starttls` (default `false`; `true` upgrades a plain connection, as on port 587, and defaults `smtp_use_ssl` to `false` when omitted)

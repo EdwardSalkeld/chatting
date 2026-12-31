@@ -210,6 +210,7 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 			Password:        password,
 			Mailbox:         config.IMAPMailbox,
 			SearchCriterion: config.IMAPSearch,
+			AttachmentDir:   config.IMAPAttachmentDir,
 			ContextRefs:     config.ContextRefs,
 			UseSSL:          config.IMAPUseSSL,
 		})

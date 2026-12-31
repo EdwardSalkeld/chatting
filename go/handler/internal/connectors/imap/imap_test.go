@@ -20,6 +20,17 @@ type retryBroker struct {
 	published int
 }
 
+func TestConfiguredAttachmentDirectory(t *testing.T) {
+	dir := t.TempDir()
+	connector, err := New(Config{Host: "imap.example.com", Port: 993, Username: "bot@example.com", Password: "secret", AttachmentDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if connector.attachmentDir != dir {
+		t.Fatalf("attachment directory = %q, want %q", connector.attachmentDir, dir)
+	}
+}
+
 func (b *retryBroker) EnsureQueue(context.Context, string) error { return nil }
 func (b *retryBroker) PublishJSON(context.Context, string, map[string]any) (string, error) {
 	if b.fail {

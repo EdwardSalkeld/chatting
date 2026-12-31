@@ -78,6 +78,7 @@ type Config struct {
 	Password        string
 	Mailbox         string
 	SearchCriterion string
+	AttachmentDir   string
 	ContextRefs     []string
 	UseSSL          bool
 	Now             func() time.Time
@@ -124,11 +125,15 @@ func New(config Config) (*Connector, error) {
 	config.Username = strings.TrimSpace(config.Username)
 	config.Mailbox = strings.TrimSpace(config.Mailbox)
 	config.SearchCriterion = strings.TrimSpace(config.SearchCriterion)
+	attachmentDir := config.AttachmentDir
+	if attachmentDir == "" {
+		attachmentDir = filepath.Join(os.TempDir(), "chatting-email-attachments")
+	}
 	return &Connector{
 		config:        config,
 		clientFactory: factory,
 		now:           now,
-		attachmentDir: filepath.Join(os.TempDir(), "chatting-email-attachments"),
+		attachmentDir: attachmentDir,
 	}, nil
 }
 

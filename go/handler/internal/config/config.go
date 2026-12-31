@@ -57,6 +57,7 @@ type Config struct {
 	IMAPPasswordEnv                        string
 	IMAPMailbox                            string
 	IMAPSearch                             string
+	IMAPAttachmentDir                      string
 	IMAPUseSSL                             bool
 	SMTPHost                               string
 	SMTPPort                               int
@@ -291,6 +292,7 @@ func (c *Config) fields(payload map[string]json.RawMessage) []field {
 		str(&c.IMAPPasswordEnv, "imap_password_env"),
 		str(&c.IMAPMailbox, "imap_mailbox"),
 		str(&c.IMAPSearch, "imap_search"),
+		str(&c.IMAPAttachmentDir, "imap_attachment_dir"),
 		boolean(&c.IMAPUseSSL, "imap_use_ssl"),
 		str(&c.SMTPHost, "smtp_host"),
 		posInt(&c.SMTPPort, "smtp_port"),
