@@ -2,6 +2,7 @@
 package httpserver
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"strconv"
@@ -22,6 +23,10 @@ var serverTimeouts = struct {
 	write:      5 * time.Minute,
 	idle:       60 * time.Second,
 }
+
+// closeGrace lets requests already being handled finish before the store they
+// write to is closed. A var so tests can shorten it.
+var closeGrace = 15 * time.Second
 
 type Server struct {
 	server *http.Server
@@ -58,11 +63,17 @@ func (server *Server) Addr() string {
 	return server.addr
 }
 
+// Close stops accepting requests and waits briefly for those in progress.
 func (server *Server) Close() error {
 	if server == nil || server.server == nil {
 		return nil
 	}
-	err := server.server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), closeGrace)
+	defer cancel()
+	err := server.server.Shutdown(ctx)
+	if err != nil {
+		err = server.server.Close()
+	}
 	<-server.done
 	return err
 }
