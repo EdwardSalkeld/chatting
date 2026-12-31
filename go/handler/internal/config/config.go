@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/EdwardSalkeld/chatting/go/handler/internal/contracts"
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/personalinbox"
 )
 
@@ -285,7 +286,7 @@ func (c *Config) fields(payload map[string]json.RawMessage) []field {
 		str(&c.InstructionsRepository, "instructions_repository"),
 		list(&c.EgressAttachmentAllowedDirs, "egress_attachment_allowed_dirs"),
 		bind(&c.AllowedEgressChannels, "allowed_egress_channels", decodeAllowedEgressChannels),
-		list(&c.ContextRefs, "context_refs"),
+		bind(&c.ContextRefs, "context_refs", decodeContextRefs),
 		str(&c.IMAPHost, "imap_host"),
 		posInt(&c.IMAPPort, "imap_port"),
 		str(&c.IMAPUsername, "imap_username"),
@@ -318,7 +319,7 @@ func (c *Config) fields(payload map[string]json.RawMessage) []field {
 		list(&c.TelegramAllowedChannelIDs, "telegram_allowed_channel_ids"),
 		str(&c.TelegramAttachmentDir, "telegram_attachment_dir"),
 		str(&c.TelegramWorkspaceForumChatID, "telegram_workspace_forum_chat_id"),
-		list(&c.TelegramContextRefs, "telegram_context_refs"),
+		bind(&c.TelegramContextRefs, "telegram_context_refs", decodeContextRefs),
 	}
 }
 
@@ -378,6 +379,19 @@ func decodeAllowedEgressChannels(raw json.RawMessage, name string) ([]string, er
 		default:
 			return nil, fmt.Errorf("config %s contains unsupported channel %q", name, value)
 		}
+	}
+	return values, nil
+}
+
+// decodeContextRefs rejects refs the worker would refuse, which would otherwise
+// fail every incoming message.
+func decodeContextRefs(raw json.RawMessage, name string) ([]string, error) {
+	values, err := decodeStringList(raw, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := contracts.ValidateContextRefs(values); err != nil {
+		return nil, fmt.Errorf("config %s: %w", name, err)
 	}
 	return values, nil
 }

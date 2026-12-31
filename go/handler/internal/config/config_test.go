@@ -155,6 +155,8 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{`{"allowed_egress_channels": ["telegrm"]}`, "unsupported channel"},
 		{`{"smtp_starttls": true, "smtp_use_ssl": true}`, "smtp_starttls and smtp_use_ssl cannot both be true"},
 		{`{"telegram_workspace_forum_chat_id": "-1001", "telegram_allowed_chat_ids": ["-1002"]}`, "telegram_workspace_forum_chat_id must be included"},
+		{`{"context_refs": ["/workspace"]}`, "config context_refs: context_refs[0] must use repo:/absolute/path"},
+		{`{"telegram_context_refs": ["/workspace"]}`, "config telegram_context_refs: context_refs[0] must use repo:/absolute/path"},
 		{`{"imap_host": "imap.example.com"}`, "imap_username is required when imap_host is set"},
 		{`{"smtp_host": "smtp.example.com"}`, "smtp_from or smtp_username is required when smtp_host is set"},
 		{`{"smtp_starttls": "yes"}`, "config smtp_starttls must be a boolean"},

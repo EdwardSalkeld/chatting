@@ -1,5 +1,8 @@
 # Explicit executor termination
 
+This applies only to the `exec` backend. New work items use
+[app-server](conversation-executor.md), where the setting is saved but has no effect.
+
 Each work item has an `explicit_finish` setting, default **on**.
 
 Send `/finish on` in the chat to enable it for the current work item. `/finish`

@@ -125,6 +125,19 @@ func TestBuildDispatcherRequiresTelegramTokenWhenEnabled(t *testing.T) {
 	}
 }
 
+func TestWebhookDeliveryRequiresSecret(t *testing.T) {
+	t.Setenv("MISSING_WEBHOOK_SECRET", "")
+	config := handlerconfig.Defaults()
+	config.DBPath = filepath.Join(t.TempDir(), "handler.db")
+	config.GitHubWebhookLogin = "bot"
+	config.GitHubWebhookDeliveryEnabled = true
+	config.GitHubWebhookSecretEnv = "MISSING_WEBHOOK_SECRET"
+	_, err := newRuntimeRunner(t.Context(), config)
+	if err == nil || !strings.Contains(err.Error(), "missing GitHub webhook secret env var: MISSING_WEBHOOK_SECRET") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestBuildDispatcherGitHubAvailability(t *testing.T) {
 	originalLookPath := ghLookPath
 	t.Cleanup(func() { ghLookPath = originalLookPath })

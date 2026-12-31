@@ -43,6 +43,9 @@ The JMAP connector has an opt-in read-only check against a real account: put a
 read-only token in `~/.config/chatting/fastmail-jmap-token` and run
 `JMAP_LIVE=1 go test ./internal/connectors/jmap/` from `go/handler`.
 
+`tests/test_app_server_live.py` is also opt-in: set `CHATTING_CODEX_APP_SERVER_BIN`
+to a signed-in Codex binary. It uses real model quota.
+
 ## Platform UI
 
 The platform frontend has its own locked Node dependencies and checks:
