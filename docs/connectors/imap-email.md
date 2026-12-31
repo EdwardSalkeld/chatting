@@ -12,7 +12,7 @@ Replies go out over SMTP.
 - `imap_password_env` (default `CHATTING_IMAP_PASSWORD`)
 - `imap_mailbox` (default `INBOX`)
 - `imap_search` (default `UNSEEN`)
-- `imap_attachment_dir` (optional absolute path; defaults to the handler's temporary directory). For separate handler and worker users, pre-create this directory with a shared group, group read/traverse permissions and setgid so files inherit the shared group. The handler needs write access; the worker needs read/traverse access. The handler preserves inherited setgid on message directories, sets them to `0750` and attachments to `0640`, including under a restrictive umask. Configure retention for the directory; it is not currently covered by Telegram attachment cleanup.
+- `imap_attachment_dir` (optional absolute path; defaults to the handler's temporary directory). For separate handler and worker users, pre-create this directory with a shared group, group read/traverse permissions and setgid so files inherit the shared group. The handler needs write access; the worker needs read/traverse access. The handler preserves inherited setgid on message directories, sets them to `0750` and attachments to `0640`, including under a restrictive umask. Handler maintenance (`maintenance_cron`) deletes a message's attachments once they are older than `retention_days`; the message stays in the mailbox and can be retrieved again. Without `maintenance_cron`, configure retention for the directory yourself.
 - `smtp_host`, `smtp_port` (default `465`), `smtp_username`, `smtp_from`
 - `smtp_use_ssl` (default `true`: implicit TLS)
 - `smtp_starttls` (default `false`; `true` upgrades a plain connection, as on port 587, and defaults `smtp_use_ssl` to `false` when omitted)

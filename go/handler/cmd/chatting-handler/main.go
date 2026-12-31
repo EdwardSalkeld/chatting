@@ -167,13 +167,18 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 		return nil, err
 	}
 	connectors = append(connectors, scheduleConnector)
+	var imapConnector *imap.Connector
 	if config.MaintenanceCron != "" {
 		connector, err := maintenance.New(config.MaintenanceCron,
 			config.RetentionDays,
 			func(ctx context.Context) error {
 				now := time.Now().UTC()
-				counts, err := store.PruneDiagnostics(ctx,
-					now.AddDate(0, 0, -config.RetentionDays))
+				cutoff := now.AddDate(0, 0, -config.RetentionDays)
+				if imapConnector != nil {
+					removed, err := imapConnector.PruneAttachments(cutoff)
+					log.Printf("email_attachment_maintenance removed=%d err=%v", removed, err)
+				}
+				counts, err := store.PruneDiagnostics(ctx, cutoff)
 				if err == nil {
 					log.Printf("handler_database_maintenance counts=%v", counts)
 				}
@@ -198,7 +203,6 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 		connectors = append(connectors, personalinbox.CandidateConnector{Service: personal,
 			BaseURL: fmt.Sprintf("http://127.0.0.1:%d", config.EgressHTTPPort)})
 	}
-	var imapConnector *imap.Connector
 	if config.IMAPHost != "" {
 		password := os.Getenv(config.IMAPPasswordEnv)
 		if password == "" {
