@@ -172,3 +172,17 @@ func TestRejectUnsafeAttachmentID(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachmentCannotFollowDirectorySymlinkOutsideRoot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "message")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeAttachment([]byte("x"), "message", root, "report.gz", "application/gzip", 1); err == nil {
+		t.Fatal("followed symlink outside attachment root")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "1", "report.gz")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected outside file: %v", err)
+	}
+}

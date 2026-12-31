@@ -518,26 +518,34 @@ func writeAttachment(
 	if uid != safeUID || uid == "." || uid == ".." || index < 1 {
 		return contracts.AttachmentRef{}, errors.New("imap_invalid_attachment_path")
 	}
-	targetDir := filepath.Join(attachmentDir, safeUID, strconv.Itoa(index))
-	if err := os.MkdirAll(targetDir, 0o750); err != nil {
+	if err := os.MkdirAll(attachmentDir, 0o750); err != nil {
+		return contracts.AttachmentRef{}, err
+	}
+	root, err := os.OpenRoot(attachmentDir)
+	if err != nil {
+		return contracts.AttachmentRef{}, err
+	}
+	defer root.Close()
+	relDir := filepath.Join(safeUID, strconv.Itoa(index))
+	if err := root.MkdirAll(relDir, 0o750); err != nil {
 		return contracts.AttachmentRef{}, err
 	}
 	// The handler may have a restrictive umask and run as a different user.
-	for _, dir := range []string{filepath.Join(attachmentDir, safeUID), targetDir} {
-		if err := os.Chmod(dir, 0o750|os.ModeSetgid); err != nil {
+	for _, dir := range []string{safeUID, relDir} {
+		if err := root.Chmod(dir, 0o750|os.ModeSetgid); err != nil {
 			return contracts.AttachmentRef{}, err
 		}
 	}
-	targetPath := filepath.Join(targetDir, safeName)
-	if err := os.WriteFile(targetPath, payload, 0o640); err != nil {
+	relPath := filepath.Join(relDir, safeName)
+	if err := root.WriteFile(relPath, payload, 0o640); err != nil {
 		return contracts.AttachmentRef{}, err
 	}
-	if err := os.Chmod(targetPath, 0o640); err != nil {
+	if err := root.Chmod(relPath, 0o640); err != nil {
 		return contracts.AttachmentRef{}, err
 	}
 	name := safeName
 	return contracts.AttachmentRef{
-		URI:  (&url.URL{Scheme: "file", Path: targetPath}).String(),
+		URI:  (&url.URL{Scheme: "file", Path: filepath.Join(attachmentDir, relPath)}).String(),
 		Name: &name,
 	}, nil
 }
