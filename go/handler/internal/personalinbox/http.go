@@ -146,7 +146,7 @@ func (service *Service) RegisterRoutes(mux *http.ServeMux) {
 		}
 		effect.Status = input.Outcome
 		if input.Outcome == "retry" {
-			effect.Status = "pending"
+			effect.Status, effect.RetryAt, effect.RetryUntil = "pending", 0, 0
 		}
 		effect.Note = input.Note
 		if err := service.Store.saveEffect(request.Context(), effect); err != nil {
