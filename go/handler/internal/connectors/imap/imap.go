@@ -514,12 +514,16 @@ func writeAttachment(
 	index int,
 ) (contracts.AttachmentRef, error) {
 	safeName := safeAttachmentName(filename, mediaType, index)
-	targetDir := filepath.Join(attachmentDir, uid, strconv.Itoa(index))
+	safeUID := filepath.Base(uid)
+	if uid != safeUID || uid == "." || uid == ".." || index < 1 {
+		return contracts.AttachmentRef{}, errors.New("imap_invalid_attachment_path")
+	}
+	targetDir := filepath.Join(attachmentDir, safeUID, strconv.Itoa(index))
 	if err := os.MkdirAll(targetDir, 0o750); err != nil {
 		return contracts.AttachmentRef{}, err
 	}
 	// The handler may have a restrictive umask and run as a different user.
-	for _, dir := range []string{filepath.Join(attachmentDir, uid), targetDir} {
+	for _, dir := range []string{filepath.Join(attachmentDir, safeUID), targetDir} {
 		if err := os.Chmod(dir, 0o750|os.ModeSetgid); err != nil {
 			return contracts.AttachmentRef{}, err
 		}

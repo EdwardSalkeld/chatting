@@ -163,3 +163,12 @@ func TestSameNamedAttachmentsDoNotOverwrite(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectUnsafeAttachmentID(t *testing.T) {
+	root := t.TempDir()
+	for _, id := range []string{"../outside", "/tmp/outside", ".", ".."} {
+		if _, err := writeAttachment([]byte("x"), id, root, "report.gz", "application/gzip", 1); err == nil {
+			t.Fatalf("accepted %q", id)
+		}
+	}
+}
