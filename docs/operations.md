@@ -75,17 +75,15 @@ already-delivered closing work continue. A later successful quota read that
 reports usage allowed resumes claims; a stale or failed read does not clear the
 gate. A Codex `usageLimitExceeded` failure also closes the gate immediately.
 
-A single failed launch with a structured quota error before tools or visible
-replies can resume automatically. Ambiguous attempts, abandoned broker turns
-and turns with possible side effects wait for operator review. Later turns
-on that work item wait too. Live supervisors retain their claims across a
-manager restart. Delivered bundles finish closing without another model call.
+Interrupted tasks run again automatically, whether the cause was quota, a worker
+crash or a reboot. The new attempt is told to check what was already done. Later
+turns on the same work item wait for it. After three such retries the worker stops
+and says so in the conversation. Live supervisors retain their claims across a
+manager restart, and delivered bundles finish closing without another model call.
 
-List reviews with `GET /api/quota-interrupted` on the worker activity server.
-Check the transcript, egress and actual remote state, then POST to
-`/api/quota-interrupted/<URL-encoded-task-id>/resume` or `/discard`.
-Discard queues internal completion. Resume allows a new attempt when quota
-and a delivery are available. A stale or still-owned action returns 409.
+`GET /api/quota-interrupted` on the worker activity server lists tasks in the
+moment between interruption and retry. Its `/resume` and `/discard` actions are
+no longer part of normal operation.
 
 #### Speculative quota work
 
@@ -224,11 +222,8 @@ python -m app.worker.supervisor --directory /path/to/worker.db.supervisors --shu
 This waits for running tasks, acknowledges retained completions and stops the
 slots.
 
-A slot whose task hit an unexpected internal error stays `failed` and logs
-`supervisor_slot_failed`. The other slots keep working, and the manager can
-restart, but the failed slot takes no more work because its task may have been
-partly done. Check what the task did, then use the full shutdown above to
-release the slot. The unfinished task runs again when the manager restarts.
+If a task hits an unexpected internal error, its slot queues the task again and
+carries on. The slot reports `failed` only while the database is unavailable.
 
 ## Inspecting state
 

@@ -164,9 +164,7 @@ class Supervisor:
                 self.task_id = None
                 self.state = "idle"
             elif command == "shutdown":
-                # Managers never send this to a failed slot. It is how an operator
-                # releases one after checking what its task did.
-                if self.state not in ("idle", "failed"):
+                if self.state != "idle":
                     raise ValueError("cannot shut down an occupied slot")
                 self.state = "stopped"
             elif command != "status":
@@ -202,12 +200,22 @@ class Supervisor:
                 type(exc).__name__,
             )
             with self.lock:
-                # Do not release uncertain work for another slot to repeat.
                 self.error = str(exc)
                 self.state = "failed"
-        else:
-            with self.lock:
-                self.state = "finished"
+            self._requeue(inbox_task.task_message.task_id)
+        with self.lock:
+            self.error = None
+            self.state = "finished"
+
+    def _requeue(self, task_id: str) -> None:
+        """Queue the task again, waiting out whatever broke the database."""
+        while True:
+            try:
+                self.store.retry_interrupted_task(task_id)
+                return
+            except sqlite3.Error:
+                LOGGER.exception("supervisor_requeue_failed task_id=%s", task_id)
+                time.sleep(5)
 
 
 class SupervisorPool:

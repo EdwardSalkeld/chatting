@@ -162,7 +162,7 @@ class WorkerInboxTests(unittest.TestCase):
         self.assertFalse(collector().collect_once())
         broker.pickup_json.assert_called_once()
 
-    def test_legacy_staged_work_precedes_new_leases_and_abandoned_work_needs_review(
+    def test_legacy_staged_work_precedes_new_leases_and_abandoned_work_runs_again(
         self,
     ):
         first, second = _telegram_task(1), _telegram_task(2)
@@ -181,14 +181,15 @@ class WorkerInboxTests(unittest.TestCase):
             self.store.claim_next_inbox_task().task_message.task_id, first.task_id
         )
         self.store.recover_inbox_tasks()
-        self.assertIsNone(self.store.claim_next_inbox_task())
-        self.assertTrue(self.store.discard_interrupted_quota_task(first.task_id))
-        self.assertEqual(len(self.store.list_replayable_egress_outbox_events()), 1)
+        self.assertEqual(
+            self.store.claim_next_inbox_task().task_message.task_id, first.task_id
+        )
+        self.store.finish_inbox_task(parent_task_id=first.task_id)
         self.assertEqual(
             self.store.claim_next_inbox_task().task_message.task_id, second.task_id
         )
         self.store.recover_inbox_tasks()
-        self.assertEqual(self.store.interrupted_quota_tasks(), [second.task_id])
+        self.assertEqual(self.store.interrupted_quota_tasks(), [])
         collector.acknowledge_completed()
         broker.ack.assert_not_called()
 

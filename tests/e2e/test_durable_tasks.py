@@ -199,7 +199,11 @@ class DurableTasks(unittest.TestCase):
                 store.claim_next_inbox_task().task_message.task_id, first.task_id
             )
             store.park_codex_quota_task(first.task_id)
-            store.release_codex_quota_task(first.task_id, safe_to_retry=False)
+            with store._transaction() as connection:
+                connection.execute(
+                    "UPDATE worker_inbox SET lease_owner = NULL WHERE task_id = ?",
+                    (first.task_id,),
+                )
             # A whole queue of blocked turns must not consume any free slots.
             blocked = [publish(_telegram_task(i)) for i in range(2, 12)]
             b = publish(_telegram_task(12, target="chat-b"))

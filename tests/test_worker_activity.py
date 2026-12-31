@@ -35,7 +35,8 @@ class WorkerActivityTests(unittest.TestCase):
             store.stage_inbox_task(task)
             store.claim_next_inbox_task()
             store.park_codex_quota_task(task.task_id)
-            store.release_codex_quota_task(task.task_id, safe_to_retry=False)
+            with store._transaction() as connection:
+                connection.execute("UPDATE worker_inbox SET lease_owner = NULL")
             server = start_worker_activity_server(
                 host="127.0.0.1", port=0, monitor=WorkerActivityMonitor(store=store)
             )
