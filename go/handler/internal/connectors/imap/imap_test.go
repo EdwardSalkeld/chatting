@@ -3,7 +3,6 @@ package imap
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,18 +19,10 @@ type retryBroker struct {
 	published int
 }
 
-func TestConfiguredAttachmentDirectory(t *testing.T) {
-	dir := t.TempDir()
-	connector, err := New(Config{Host: "imap.example.com", Port: 993, Username: "bot@example.com", Password: "secret", AttachmentDir: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if connector.attachmentDir != dir {
-		t.Fatalf("attachment directory = %q, want %q", connector.attachmentDir, dir)
-	}
-}
-
 func (b *retryBroker) EnsureQueue(context.Context, string) error { return nil }
+func (b *retryBroker) PutFile(context.Context, []byte) (string, error) {
+	return "", errors.New("unexpected file")
+}
 func (b *retryBroker) PublishJSON(context.Context, string, map[string]any) (string, error) {
 	if b.fail {
 		return "", errors.New("unavailable")
@@ -246,8 +237,8 @@ func TestPollExtractsNestedPlainTextAndAttachments(t *testing.T) {
 	if envelope.Attachments[0].Name == nil || *envelope.Attachments[0].Name != "policy.pdf" {
 		t.Fatalf("Attachment name = %#v", envelope.Attachments[0].Name)
 	}
-	if _, err := os.Stat(strings.TrimPrefix(envelope.Attachments[0].URI, "file://")); err != nil {
-		t.Fatalf("attachment path missing: %v", err)
+	if len(envelope.Attachments[0].Data) == 0 {
+		t.Fatal("attachment has no data")
 	}
 }
 
@@ -268,7 +259,6 @@ func pollRaw(t *testing.T, uid string, raw string, now time.Time) []contracts.Ta
 	if err != nil {
 		t.Fatal(err)
 	}
-	connector.attachmentDir = t.TempDir()
 	if _, err := connector.toEnvelope("1", uid, []byte(raw)); err != nil {
 		t.Fatalf("decode message: %v", err)
 	}

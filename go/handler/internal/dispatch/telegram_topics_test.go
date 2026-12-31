@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/contracts"
@@ -17,18 +15,13 @@ func TestTelegramTopicsAcrossTextMediaAndFormattingFallback(t *testing.T) {
 	for _, topic := range []int64{0, 7} {
 		for _, media := range []string{"text", "photo.png", "report.pdf"} {
 			t.Run(fmt.Sprintf("%d/%s", topic, media), func(t *testing.T) {
-				dir := t.TempDir()
 				body := "**part** of [an answer](https://example.com)"
 				message := contracts.OutboundMessage{Channel: "telegram", Target: "-100", Body: &body}
 				if topic != 0 {
 					message.Metadata = map[string]any{"message_thread_id": topic}
 				}
 				if media != "text" {
-					path := filepath.Join(dir, media)
-					if err := os.WriteFile(path, []byte("attachment bytes"), 0o600); err != nil {
-						t.Fatal(err)
-					}
-					message.Attachment = &contracts.AttachmentRef{URI: path}
+					message.Attachment = &contracts.AttachmentRef{URI: "bbmb://file", Name: &media}
 				}
 				calls := 0
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -49,7 +42,7 @@ func TestTelegramTopicsAcrossTextMediaAndFormattingFallback(t *testing.T) {
 						if media == "photo.png" {
 							wantMethod = "/bottoken/sendPhoto"
 						}
-						if call.path != wantMethod || call.fileBody != "attachment bytes" {
+						if call.path != wantMethod || call.fileBody != "bbmb://file" {
 							t.Errorf("method = %s, file = %q", call.path, call.fileBody)
 						}
 					}
@@ -78,7 +71,7 @@ func TestTelegramTopicsAcrossTextMediaAndFormattingFallback(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
 				}))
 				defer server.Close()
-				sender := newTestTelegramSender(t, server.URL, dir)
+				sender := newTestTelegramSender(t, server.URL)
 				// An explicit General send must not inherit this inbound topic.
 				envelope := contracts.TaskEnvelope{ReplyChannel: contracts.ReplyChannel{
 					Type: "telegram", Target: "-100", Metadata: map[string]any{"message_thread_id": int64(99)},

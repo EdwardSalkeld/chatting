@@ -6,9 +6,9 @@ import unittest
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from app.broker import TaskQueueMessage
+from app.broker import BrokerOperationError, TaskQueueMessage
 from app.egress_client import submit_egress
 from app.main_reply import (
     DEFAULT_HANDLER_EGRESS_URL,
@@ -22,6 +22,7 @@ from app.models import AttachmentRef, ReplyChannel, TaskEnvelope
 from app.state import SQLiteStateStore
 from app.telegram_text import normalize_telegram_outbound_text
 from app.worker.main import WORKER_CONFIG_PATH_ENV_VAR
+from tests.fake_files import FakeFileBroker
 from tests.test_egress_client import READ_TIMEOUT_SECONDS, egress_server
 
 EMAIL_SPEC = {
@@ -113,54 +114,41 @@ def _telegram_task_message(
 
 
 class MainReplyCliTests(unittest.TestCase):
-    def test_telegram_attachment_is_staged_for_handler(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            staging = root / "staging"
-            staging.mkdir()
-            source = root / "diagram.png"
-            source.write_bytes(b"image contents")
-            observed = []
-
-            def submit(_url, payload):
-                from urllib.parse import unquote, urlparse
-
-                uri = payload["message"]["attachment"]["uri"]
-                path = Path(unquote(urlparse(uri).path))
-                observed.append(
-                    (path.parent, path.read_bytes(), path.stat().st_mode & 0o777)
+    def test_attachment_is_stored_until_the_handler_has_finished_with_it(self):
+        for status, exit_code, kept in (
+            (200, 0, False),
+            (422, EXIT_DROPPED, False),
+            (0, EXIT_TRANSIENT, True),
+        ):
+            with self.subTest(status=status):
+                source = self.dir / "diagram.png"
+                source.write_bytes(b"image contents")
+                broker = FakeFileBroker()
+                submit = _FakeSubmit(status, {"status": "dispatched"})
+                spec = {**TELEGRAM_SPEC, "attachment_path": str(source)}
+                with patch("app.main_reply.BBMBQueueAdapter", return_value=broker):
+                    code, _, _ = _run(self.dir, spec, submit)
+                self.assertEqual(code, exit_code)
+                self.assertEqual(
+                    submit.calls[0][1]["message"]["attachment"],
+                    {"uri": "bbmb://1", "name": "diagram.png"},
                 )
-                return 200, {"status": "dispatched"}
-
-            with patch.dict(
-                "os.environ", {"CHATTING_OUTBOUND_ATTACHMENT_DIR": str(staging)}
-            ):
-                code, _, _ = _run(
-                    root, {**TELEGRAM_SPEC, "attachment_path": str(source)}, submit
+                self.assertEqual(
+                    broker.files, {"bbmb://1": b"image contents"} if kept else {}
                 )
-            self.assertEqual(code, 0)
-            self.assertEqual(observed, [(staging, b"image contents", 0o640)])
-            self.assertEqual(list(staging.iterdir()), [])
 
-    def test_timed_out_attachment_is_kept_for_inflight_handler(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            staging = root / "staging"
-            staging.mkdir()
-            source = root / "diagram.png"
-            source.write_bytes(b"image contents")
-            with patch.dict(
-                "os.environ", {"CHATTING_OUTBOUND_ATTACHMENT_DIR": str(staging)}
-            ):
-                code, _, _ = _run(
-                    root,
-                    {**TELEGRAM_SPEC, "attachment_path": str(source)},
-                    _FakeSubmit(0, {"reason": "timeout"}),
-                )
-            self.assertEqual(code, EXIT_TRANSIENT)
-            self.assertEqual(
-                [p.read_bytes() for p in staging.iterdir()], [b"image contents"]
-            )
+    def test_broker_outage_is_retryable_and_sends_nothing(self):
+        source = self.dir / "diagram.png"
+        source.write_bytes(b"image contents")
+        broker = FakeFileBroker()
+        broker.put_file = Mock(side_effect=BrokerOperationError("offline"))
+        submit = _FakeSubmit()
+        spec = {**TELEGRAM_SPEC, "attachment_path": str(source)}
+        with patch("app.main_reply.BBMBQueueAdapter", return_value=broker):
+            code, _, stderr = _run(self.dir, spec, submit)
+        self.assertEqual(code, EXIT_TRANSIENT)
+        self.assertEqual(submit.calls, [])
+        self.assertIn("retry_event_id", json.loads(stderr))
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -490,10 +478,12 @@ class MainReplyCliTests(unittest.TestCase):
             **TELEGRAM_SPEC,
             "message": "This week's menu",
             "attachment_path": str(attachment_path),
-            "attachment_name": "menu.pdf",
+            "attachment_name": "This week",
         }
-        self.assertEqual(_run(self.dir, spec, submit)[0], 0)
+        with patch("app.main_reply.BBMBQueueAdapter", return_value=FakeFileBroker()):
+            self.assertEqual(_run(self.dir, spec, submit)[0], 0)
         message = submit.calls[0][1]["message"]
         self.assertEqual(message["body"], "This week's menu")
-        self.assertEqual(message["attachment"]["name"], "menu.pdf")
-        self.assertEqual(message["attachment"]["uri"], attachment_path.as_uri())
+        self.assertEqual(
+            message["attachment"], {"uri": "bbmb://1", "name": "This week.pdf"}
+        )

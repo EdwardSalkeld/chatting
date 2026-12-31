@@ -17,9 +17,32 @@ Use it as the source of truth for:
   conversation history
 - `bbmb-server` owns the durable backlog and delivery leases
 
+## Files
+
+The handler and worker can run as different users, so they share no folders.
+Attachments travel through BBMB's file store, and messages carry only a
+`bbmb://<id>` URI. Files can be up to 64 MB. Fetching one leaves it in place, so
+retries work. BBMB deletes it when its `--file-ttl` runs out, 14 days by default.
+
+- **Inbound:** connectors return downloaded bytes. The handler stores them once it
+  has checked that the event is new, just before publishing the task. The worker
+  copies them to `.chatting-attachments` in the work item's workspace before it
+  records the task, so the agent and later history see an ordinary local path.
+  These copies stay for as long as the workspace does.
+- **Outbound:** `app.main_reply` stores the agent's file and sends its URI in the
+  egress request. The handler fetches it from BBMB and never opens a path it is
+  given.
+- **Handler APIs** return `bbmb://` URIs. `python3 -P -m app.main_fetch_file <uri> <path>`
+  saves one.
+
+If a file has expired before the worker picks up its task, the task still runs
+with a note in its content. Keep `--file-ttl` longer than work can wait in a
+queue. Tasks queued by older handlers with `file://` attachments still work
+while those files remain readable by the worker.
+
 ## Delivery ownership
 
-Use BBMB v17 or later with a persistent database. Default asynchronous writes
+Use BBMB v22 or later with a persistent database. Default asynchronous writes
 survive broker restarts. Host power loss can lose recent writes or damage
 the database. BBMB offers optional `--sync` for stronger durability.
 One manager owns the worker database and its supervisor pool. Independent worker
@@ -354,8 +377,6 @@ rejects unknown keys.
   Omitting the setting uses the default channel list; an explicitly empty list or an unknown
   channel is rejected at startup. SMTP implicit SSL and STARTTLS cannot both be enabled.
 - `egress_http_port`: the loopback egress endpoint's port (default `9467`).
-- `egress_attachment_allowed_dirs`: the only directories an outbound attachment may come from.
-  A symlink inside one that is absolute or leads outside it is refused.
 - `metrics_host`, `metrics_port`: the metrics/admin listener.
 - `context_refs`: default context refs for ingress tasks.
 - Connector settings are listed on each [connector page](connectors/README.md).

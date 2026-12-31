@@ -17,13 +17,12 @@ import (
 const (
 	WorkQueuePrefix    = "chatting.tasks.v2."
 	HeartbeatQueueName = "chatting.heartbeats.v1"
-	// Attachments a task never claimed are reclaimed after this long.
-	telegramAttachmentMaxAge = 30 * 24 * time.Hour
 )
 
 type Broker interface {
 	EnsureQueue(ctx context.Context, queueName string) error
 	PublishJSON(ctx context.Context, queueName string, payload map[string]any) (string, error)
+	PutFile(ctx context.Context, data []byte) (string, error)
 }
 
 type IngressState interface {
@@ -31,8 +30,6 @@ type IngressState interface {
 	MarkSeen(ctx context.Context, source string, dedupeKey string) error
 	RecordTask(ctx context.Context, taskMessage contracts.TaskQueueMessage) error
 	AssignTask(ctx context.Context, taskMessage contracts.TaskQueueMessage) (contracts.TaskQueueMessage, error)
-	RecordTelegramTaskAttachments(ctx context.Context, taskMessage contracts.TaskQueueMessage, attachmentRootDir string) (int, error)
-	CleanupTelegramAttachmentsForRuntime(ctx context.Context, attachmentRootDir string, notAfter time.Time, maxAgeCutoff time.Time) error
 }
 
 type Connector interface {
@@ -119,14 +116,7 @@ func (runner *Runner) Run(ctx context.Context) error {
 			}
 			log.Printf("ingress loop failed; will retry: %v", err)
 		}
-		cleanupErr := runner.cleanupTelegramAttachments(ctx)
-		if cleanupErr != nil {
-			if isGracefulContextStop(ctx, cleanupErr) {
-				return nil
-			}
-			log.Printf("telegram attachment cleanup failed; will retry: %v", cleanupErr)
-		}
-		if runner.metrics != nil && err == nil && cleanupErr == nil {
+		if runner.metrics != nil && err == nil {
 			runner.metrics.RecordLoop(published, runner.now())
 		}
 		if runner.config.MaxLoops > 0 && loopCount >= runner.config.MaxLoops {
@@ -143,19 +133,6 @@ func isGracefulContextStop(ctx context.Context, err error) bool {
 		return false
 	}
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-}
-
-func (runner *Runner) cleanupTelegramAttachments(ctx context.Context) error {
-	if !runner.config.TelegramEnabled || runner.ingressState == nil {
-		return nil
-	}
-	now := runner.now()
-	return runner.ingressState.CleanupTelegramAttachmentsForRuntime(
-		ctx,
-		runner.config.TelegramAttachmentDir,
-		now,
-		now.Add(-telegramAttachmentMaxAge),
-	)
 }
 
 func (runner *Runner) PublishIngress(ctx context.Context) (int, error) {
@@ -184,6 +161,10 @@ func (runner *Runner) PublishIngress(ctx context.Context) (int, error) {
 				}
 				continue
 			}
+			envelope, err = contracts.StoreAttachments(ctx, envelope, runner.broker.PutFile)
+			if err != nil {
+				return published, err
+			}
 			taskMessage := contracts.NewTaskQueueMessage(
 				envelope,
 				"trace:"+envelope.ID,
@@ -201,11 +182,6 @@ func (runner *Runner) PublishIngress(ctx context.Context) (int, error) {
 			}
 			if err := runner.ingressState.RecordTask(ctx, taskMessage); err != nil {
 				return published, err
-			}
-			if envelope.ReplyChannel.Type == "telegram" && len(envelope.Attachments) > 0 {
-				if _, err := runner.ingressState.RecordTelegramTaskAttachments(ctx, taskMessage, runner.config.TelegramAttachmentDir); err != nil {
-					return published, err
-				}
 			}
 			payload, err := taskMessageMap(taskMessage)
 			if err != nil {

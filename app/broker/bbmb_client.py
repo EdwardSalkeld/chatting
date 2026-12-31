@@ -6,9 +6,16 @@ import json
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
+from app.broker.constants import FILE_SCHEME
+from app.broker.local_bbmb_client import InvalidChecksumError, NotFoundError
+
 
 class BrokerOperationError(RuntimeError):
     """Raised when BBMB broker operations fail."""
+
+
+class FileUnavailable(BrokerOperationError):
+    """Raised when a stored file has expired, been deleted or is damaged."""
 
 
 class InvalidPickedPayload(BrokerOperationError):
@@ -50,6 +57,12 @@ class _BBMBClientProtocol(Protocol):
     ) -> Any: ...
 
     def acknowledge(self, queue_name: str, guid: str, receipt: str) -> None: ...
+
+    def put_file(self, data: bytes) -> str: ...
+
+    def get_file(self, file_id: str) -> bytes: ...
+
+    def delete_file(self, file_id: str) -> None: ...
 
 
 class BBMBQueueAdapter:
@@ -133,6 +146,38 @@ class BBMBQueueAdapter:
                 f"ack_failed:{queue_name}:{guid}:{error}"
             ) from error
 
+    def put_file(self, data: bytes) -> str:
+        """Store data and return the URI to send in its place."""
+        try:
+            with self._client_factory(self._address) as client:
+                return FILE_SCHEME + client.put_file(data)
+        except Exception as error:  # noqa: BLE001
+            raise BrokerOperationError(f"put_file_failed:{error}") from error
+
+    def get_file(self, uri: str) -> bytes:
+        file_id = _file_id(uri)
+        try:
+            with self._client_factory(self._address) as client:
+                return client.get_file(file_id)
+        except (NotFoundError, InvalidChecksumError) as error:
+            raise FileUnavailable(f"file_unavailable:{error}") from error
+        except Exception as error:  # noqa: BLE001
+            raise BrokerOperationError(f"get_file_failed:{error}") from error
+
+    def delete_file(self, uri: str) -> None:
+        file_id = _file_id(uri)
+        try:
+            with self._client_factory(self._address) as client:
+                client.delete_file(file_id)
+        except Exception as error:  # noqa: BLE001
+            raise BrokerOperationError(f"delete_file_failed:{error}") from error
+
+
+def _file_id(uri: str) -> str:
+    if not uri.startswith(FILE_SCHEME):
+        raise ValueError(f"file URI must start with {FILE_SCHEME}")
+    return uri.removeprefix(FILE_SCHEME)
+
 
 def _default_client_factory(address: str) -> _BBMBClientProtocol:
     from app.broker.local_bbmb_client import Client
@@ -143,5 +188,7 @@ def _default_client_factory(address: str) -> _BBMBClientProtocol:
 __all__ = [
     "BBMBQueueAdapter",
     "BrokerOperationError",
+    "FileUnavailable",
+    "InvalidPickedPayload",
     "PickedMessage",
 ]

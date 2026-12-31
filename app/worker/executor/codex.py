@@ -604,8 +604,7 @@ def _task_payload(
                 "python3 -P -m app.main_reply --spec-file sends synchronously and its exit code "
                 "tells you whether the user actually received the reply: 0 = delivered; 1 = the "
                 "handler rejected it for good, so do not retry the same send. Read its JSON "
-                "reason, correct the payload, and resend; for telegram_attachment_path_not_allowed, "
-                "move or recreate the file under the executor working directory before resending. "
+                "reason, correct the payload, and resend. "
                 "3 = a temporary failure, such as the handler or Telegram being unreachable: "
                 "wait and retry with the returned retry_event_id, starting at 15 seconds and "
                 "backing off for up to 20 minutes; 4 = newer messages from "
@@ -616,9 +615,12 @@ def _task_payload(
             ),
             "outbound_attachment_instruction": (
                 "For a newly created outbound attachment, write it under the executor working "
-                "directory shown below, never /tmp or another scratch directory. The handler "
-                "rejects paths outside its allowlist. An inbound attachment path supplied in the "
-                "task may be reused."
+                "directory shown below. Any file you can read, up to 50 MB, can be sent. An inbound "
+                "attachment path supplied in the task may be reused."
+            ),
+            "stored_file_instruction": (
+                "Handler APIs return files as bbmb://<id> URIs. Save one with "
+                "python3 -P -m app.main_fetch_file <uri> <path>."
             ),
             "executor_working_dir": executor_working_dir,
         },

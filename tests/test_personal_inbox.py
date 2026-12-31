@@ -10,6 +10,7 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.fake_files import FakeFileBroker
 from app.personal_inbox import (
     CATEGORIES,
     DEAD_QUEUE,
@@ -704,7 +705,7 @@ class WorkerCacheTests(unittest.TestCase):
         return connection
 
     def run_one(self, cache, task, answer):
-        class Broker:
+        class Broker(FakeFileBroker):
             published = []
 
             def pickup_json(self, queue, **kwargs):

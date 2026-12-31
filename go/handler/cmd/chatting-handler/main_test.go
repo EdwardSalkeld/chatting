@@ -33,7 +33,7 @@ func TestShouldNotifyEgressDrop(t *testing.T) {
 		reason string
 		want   bool
 	}{
-		{reason: "telegram_attachment_path_not_allowed", want: false},
+		{reason: "telegram_attachment_unsupported_uri", want: false},
 		{reason: " telegram_attachment_missing ", want: false},
 		{reason: "telegram_dispatch_failed", want: true},
 		{reason: "disallowed_channel", want: true},
@@ -101,7 +101,7 @@ func TestBuildDispatcherRequiresSMTPPasswordEnvWhenUsernameConfigured(t *testing
 		SMTPUsername:    "bot@example.com",
 		SMTPPasswordEnv: "MISSING_SMTP_PASSWORD",
 		SMTPFrom:        "bot@example.com",
-	})
+	}, nil)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -116,7 +116,7 @@ func TestBuildDispatcherRequiresTelegramTokenWhenEnabled(t *testing.T) {
 		TelegramEnabled:     true,
 		TelegramBotTokenEnv: "MISSING_TELEGRAM_TOKEN",
 		TelegramAPIBaseURL:  "https://api.telegram.org",
-	})
+	}, nil)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -151,7 +151,7 @@ func TestBuildDispatcherGitHubAvailability(t *testing.T) {
 			}
 			return "", exec.ErrNotFound
 		}
-		dispatcher, _, err := buildDispatcher(handlerconfig.Config{})
+		dispatcher, _, err := buildDispatcher(handlerconfig.Config{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

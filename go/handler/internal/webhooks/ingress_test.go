@@ -97,6 +97,9 @@ type retryBroker struct {
 }
 
 func (b *retryBroker) EnsureQueue(context.Context, string) error { return nil }
+func (b *retryBroker) PutFile(context.Context, []byte) (string, error) {
+	return "", errors.New("unexpected file")
+}
 func (b *retryBroker) PublishJSON(_ context.Context, _ string, task map[string]any) (string, error) {
 	if b.fail {
 		return "", errors.New("broker unavailable")

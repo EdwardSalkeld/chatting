@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,25 +74,6 @@ type TelegramChatObservation struct {
 	UpdateKind  string
 	MessageDate *time.Time
 	RetrievedAt time.Time
-}
-
-type TelegramAttachmentRecord struct {
-	AttachmentPath   string
-	AttachmentURI    string
-	TaskID           string
-	EnvelopeID       string
-	CreatedAt        time.Time
-	EligibleAfter    *time.Time
-	DeletedAt        *time.Time
-	CleanupAttempts  int
-	LastCleanupError *string
-}
-
-type TelegramAttachmentCleanupResult struct {
-	DeletedCount   int
-	MissingCount   int
-	FailedCount    int
-	ReclaimedBytes int64
 }
 
 type ScheduleRecord struct {
@@ -275,25 +255,10 @@ func (store *Store) initialize(ctx context.Context) error {
 			last_update_id INTEGER NOT NULL,
 			last_update_kind TEXT NOT NULL
 		)`,
-		`CREATE TABLE IF NOT EXISTS telegram_attachment_ledger (
-			attachment_path TEXT PRIMARY KEY,
-			attachment_uri TEXT NOT NULL,
-			task_id TEXT NOT NULL,
-			envelope_id TEXT NOT NULL,
-			created_at TEXT NOT NULL,
-			eligible_after TEXT,
-			deleted_at TEXT,
-			cleanup_attempts INTEGER NOT NULL,
-			last_cleanup_error TEXT
-		)`,
-		`CREATE INDEX IF NOT EXISTS idx_telegram_attachments_pending_eligible
-			ON telegram_attachment_ledger (eligible_after)
-			WHERE deleted_at IS NULL AND eligible_after IS NOT NULL`,
-		`CREATE INDEX IF NOT EXISTS idx_telegram_attachments_pending_created
-			ON telegram_attachment_ledger (created_at)
-			WHERE deleted_at IS NULL`,
 		// Poll cursors for the removed GitHub polling connector.
 		`DROP TABLE IF EXISTS github_assignment_checkpoints`,
+		// Attachments now live in BBMB, which expires them.
+		`DROP TABLE IF EXISTS telegram_attachment_ledger`,
 		`CREATE TABLE IF NOT EXISTS schedules (
 			row_id INTEGER PRIMARY KEY AUTOINCREMENT,
 			schedule_id TEXT NOT NULL,
@@ -342,7 +307,7 @@ func (store *Store) initialize(ctx context.Context) error {
 			return err
 		}
 	}
-	for _, table := range []string{"task_ledger", "completed_task_ledger", "dispatched_event_ids", "staged_egress_events", "telegram_attachment_ledger"} {
+	for _, table := range []string{"task_ledger", "completed_task_ledger", "dispatched_event_ids", "staged_egress_events"} {
 		if err := store.ensureColumn(ctx, table, "work_item_id", "TEXT"); err != nil {
 			return err
 		}
@@ -667,177 +632,6 @@ func decodeStringList(raw string) ([]string, error) {
 		values = []string{}
 	}
 	return values, nil
-}
-
-func (store *Store) RecordTelegramTaskAttachments(ctx context.Context, taskMessage contracts.TaskQueueMessage, attachmentRootDir string) (int, error) {
-	if taskMessage.Envelope.Source != "im" || taskMessage.Envelope.ReplyChannel.Type != "telegram" {
-		return 0, nil
-	}
-	rootDir, err := filepath.Abs(defaultTelegramAttachmentRoot(attachmentRootDir))
-	if err != nil {
-		return 0, err
-	}
-	type trackedAttachment struct {
-		path string
-		uri  string
-	}
-	tracked := []trackedAttachment{}
-	for _, attachment := range taskMessage.Envelope.Attachments {
-		path, ok := trackedTelegramAttachmentPath(attachment.URI, rootDir)
-		if ok {
-			tracked = append(tracked, trackedAttachment{path: path, uri: attachment.URI})
-		}
-	}
-	if len(tracked) == 0 {
-		return 0, nil
-	}
-	createdAt := formatTimestamp(time.Now())
-	tx, err := store.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer rollbackUnlessCommitted(tx)
-	inserted := 0
-	for _, attachment := range tracked {
-		result, err := tx.ExecContext(
-			ctx,
-			`INSERT OR IGNORE INTO telegram_attachment_ledger (
-				attachment_path,
-				attachment_uri,
-				task_id,
-				envelope_id,
-				created_at,
-				eligible_after,
-				deleted_at,
-				cleanup_attempts,
-				last_cleanup_error,
-				work_item_id
-			)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			attachment.path,
-			attachment.uri,
-			taskMessage.TaskID,
-			taskMessage.Envelope.ID,
-			createdAt,
-			nil,
-			nil,
-			0,
-			nil,
-			taskMessage.WorkItemID,
-		)
-		if err != nil {
-			return 0, err
-		}
-		rows, err := result.RowsAffected()
-		if err != nil {
-			return 0, err
-		}
-		inserted += int(rows)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return inserted, nil
-}
-
-func (store *Store) MarkTelegramTaskAttachmentsEligible(ctx context.Context, taskID string, eligibleAfter time.Time) (int, error) {
-	if strings.TrimSpace(taskID) == "" {
-		return 0, errors.New("task_id is required")
-	}
-	result, err := store.db.ExecContext(
-		ctx,
-		`UPDATE telegram_attachment_ledger
-		SET eligible_after = ?, last_cleanup_error = NULL
-		WHERE task_id = ? AND deleted_at IS NULL`,
-		formatTimestamp(eligibleAfter),
-		taskID,
-	)
-	if err != nil {
-		return 0, err
-	}
-	rows, err := result.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return int(rows), nil
-}
-
-func (store *Store) CleanupTelegramAttachments(ctx context.Context, attachmentRootDir string, notAfter time.Time, maxAgeCutoff time.Time) (TelegramAttachmentCleanupResult, error) {
-	rootDir, err := filepath.Abs(defaultTelegramAttachmentRoot(attachmentRootDir))
-	if err != nil {
-		return TelegramAttachmentCleanupResult{}, err
-	}
-	// Match each OR branch to its partial index so SQLite can use two range
-	// searches and return an attachment that qualifies both ways only once.
-	rows, err := store.db.QueryContext(
-		ctx,
-		telegramAttachmentSelectColumns+`
-		FROM telegram_attachment_ledger
-		WHERE (deleted_at IS NULL AND eligible_after IS NOT NULL AND eligible_after <= ?)
-		   OR (deleted_at IS NULL AND created_at <= ? AND NOT EXISTS (
-			SELECT 1 FROM task_ledger WHERE task_ledger.task_id = telegram_attachment_ledger.task_id
-		   ))
-		ORDER BY created_at ASC`,
-		formatTimestamp(notAfter),
-		formatTimestamp(maxAgeCutoff),
-	)
-	if err != nil {
-		return TelegramAttachmentCleanupResult{}, err
-	}
-	candidates, err := scanAll(rows, scanTelegramAttachmentRecord)
-	if closeErr := rows.Close(); closeErr != nil && err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return TelegramAttachmentCleanupResult{}, err
-	}
-	result := TelegramAttachmentCleanupResult{}
-	for _, candidate := range candidates {
-		if !pathWithinRoot(candidate.AttachmentPath, rootDir) {
-			if markErr := store.markTelegramAttachmentCleanupFailed(ctx, candidate.AttachmentPath, "attachment_path_outside_root"); markErr != nil {
-				return result, markErr
-			}
-			result.FailedCount++
-			continue
-		}
-		info, statErr := os.Stat(candidate.AttachmentPath)
-		if errors.Is(statErr, os.ErrNotExist) {
-			if err := store.markTelegramAttachmentDeleted(ctx, candidate.AttachmentPath); err != nil {
-				return result, err
-			}
-			result.MissingCount++
-			continue
-		}
-		if statErr != nil {
-			if markErr := store.markTelegramAttachmentCleanupFailed(ctx, candidate.AttachmentPath, statErr.Error()); markErr != nil {
-				return result, markErr
-			}
-			result.FailedCount++
-			continue
-		}
-		reclaimedBytes := int64(0)
-		if info.Mode().IsRegular() {
-			reclaimedBytes = info.Size()
-		}
-		if err := os.Remove(candidate.AttachmentPath); err != nil {
-			if markErr := store.markTelegramAttachmentCleanupFailed(ctx, candidate.AttachmentPath, err.Error()); markErr != nil {
-				return result, markErr
-			}
-			result.FailedCount++
-			continue
-		}
-		if err := store.markTelegramAttachmentDeleted(ctx, candidate.AttachmentPath); err != nil {
-			return result, err
-		}
-		result.DeletedCount++
-		result.ReclaimedBytes += reclaimedBytes
-	}
-	return result, nil
-}
-
-func (store *Store) CleanupTelegramAttachmentsForRuntime(ctx context.Context, attachmentRootDir string, notAfter time.Time, maxAgeCutoff time.Time) error {
-	_, err := store.CleanupTelegramAttachments(ctx, attachmentRootDir, notAfter, maxAgeCutoff)
-	return err
 }
 
 func (store *Store) RecordTelegramChat(ctx context.Context, observation TelegramChatObservation) error {
@@ -1334,109 +1128,4 @@ func nullStringPointer(value sql.NullString) *string {
 		return nil
 	}
 	return &value.String
-}
-
-const telegramAttachmentSelectColumns = `SELECT
-			attachment_path,
-			attachment_uri,
-			task_id,
-			envelope_id,
-			created_at,
-			eligible_after,
-			deleted_at,
-			cleanup_attempts,
-			last_cleanup_error`
-
-func scanTelegramAttachmentRecord(scanner rowScanner) (TelegramAttachmentRecord, error) {
-	var createdAt string
-	var eligibleAfter, deletedAt, lastCleanupError sql.NullString
-	record := TelegramAttachmentRecord{}
-	if err := scanner.Scan(
-		&record.AttachmentPath,
-		&record.AttachmentURI,
-		&record.TaskID,
-		&record.EnvelopeID,
-		&createdAt,
-		&eligibleAfter,
-		&deletedAt,
-		&record.CleanupAttempts,
-		&lastCleanupError,
-	); err != nil {
-		return TelegramAttachmentRecord{}, err
-	}
-	parsedCreatedAt, err := parseTimestamp(createdAt)
-	if err != nil {
-		return TelegramAttachmentRecord{}, err
-	}
-	record.CreatedAt = parsedCreatedAt
-	if eligibleAfter.Valid {
-		parsed, err := parseTimestamp(eligibleAfter.String)
-		if err != nil {
-			return TelegramAttachmentRecord{}, err
-		}
-		record.EligibleAfter = &parsed
-	}
-	if deletedAt.Valid {
-		parsed, err := parseTimestamp(deletedAt.String)
-		if err != nil {
-			return TelegramAttachmentRecord{}, err
-		}
-		record.DeletedAt = &parsed
-	}
-	record.LastCleanupError = nullStringPointer(lastCleanupError)
-	return record, nil
-}
-
-func trackedTelegramAttachmentPath(rawURI string, rootDir string) (string, bool) {
-	parsed, err := url.Parse(rawURI)
-	if err != nil || parsed.Scheme != "file" {
-		return "", false
-	}
-	candidate, err := filepath.Abs(parsed.Path)
-	if err != nil {
-		return "", false
-	}
-	if !pathWithinRoot(candidate, rootDir) {
-		return "", false
-	}
-	return candidate, true
-}
-
-func defaultTelegramAttachmentRoot(rootDir string) string {
-	if strings.TrimSpace(rootDir) == "" {
-		return filepath.Join(os.TempDir(), "chatting-telegram-attachments")
-	}
-	return rootDir
-}
-
-func pathWithinRoot(candidate string, rootDir string) bool {
-	relative, err := filepath.Rel(rootDir, candidate)
-	if err != nil {
-		return false
-	}
-	return relative == "." || (!strings.HasPrefix(relative, ".."+string(filepath.Separator)) && relative != "..")
-}
-
-func (store *Store) markTelegramAttachmentDeleted(ctx context.Context, attachmentPath string) error {
-	_, err := store.db.ExecContext(
-		ctx,
-		`UPDATE telegram_attachment_ledger
-		SET deleted_at = ?, last_cleanup_error = NULL
-		WHERE attachment_path = ?`,
-		formatTimestamp(time.Now()),
-		attachmentPath,
-	)
-	return err
-}
-
-func (store *Store) markTelegramAttachmentCleanupFailed(ctx context.Context, attachmentPath string, cleanupError string) error {
-	_, err := store.db.ExecContext(
-		ctx,
-		`UPDATE telegram_attachment_ledger
-		SET cleanup_attempts = cleanup_attempts + 1, last_cleanup_error = ?
-		WHERE attachment_path = ?`,
-		cleanupError,
-		attachmentPath,
-	)
-	return err
 }

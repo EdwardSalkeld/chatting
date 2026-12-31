@@ -49,7 +49,6 @@ type Config struct {
 	GitHubWebhookReleaseRepositories       []string
 	GitHubWebhookUnownedFailureAlertChatID string
 	InstructionsRepository                 string
-	EgressAttachmentAllowedDirs            []string
 	AllowedEgressChannels                  []string
 	ContextRefs                            []string
 	IMAPHost                               string
@@ -58,7 +57,6 @@ type Config struct {
 	IMAPPasswordEnv                        string
 	IMAPMailbox                            string
 	IMAPSearch                             string
-	IMAPAttachmentDir                      string
 	IMAPUseSSL                             bool
 	SMTPHost                               string
 	SMTPPort                               int
@@ -74,7 +72,6 @@ type Config struct {
 	TelegramPollTimeoutSeconds   int
 	TelegramAllowedChatIDs       []string
 	TelegramAllowedChannelIDs    []string
-	TelegramAttachmentDir        string
 	TelegramContextRefs          []string
 	TelegramWorkspaceForumChatID string
 
@@ -87,35 +84,34 @@ type Config struct {
 
 func Defaults() Config {
 	return Config{
-		SecretsWorkerURL:            "http://127.0.0.1:9465",
-		RetentionDays:               14,
-		BBMBAddress:                 DefaultBBMBAddress,
-		DBPath:                      filepath.Join(os.TempDir(), "chatting-message-handler-state.db"),
-		MaxLoops:                    0,
-		PollIntervalSeconds:         DefaultPollIntervalSeconds,
-		MetricsHost:                 DefaultMetricsHost,
-		MetricsPort:                 DefaultMetricsPort,
-		EgressHTTPPort:              DefaultEgressHTTPPort,
-		WebhookHTTPPort:             DefaultWebhookHTTPPort,
-		GitHubWebhookSecretEnv:      "CHATTING_GITHUB_WEBHOOK_SECRET",
-		GitHubWebhookSelfLogins:     []string{},
-		EgressAttachmentAllowedDirs: []string{},
-		AllowedEgressChannels:       []string{"email", "telegram", "telegram_reaction", "github", "log"},
-		ContextRefs:                 []string{},
-		IMAPHost:                    "",
-		IMAPPort:                    993,
-		IMAPUsername:                "",
-		IMAPPasswordEnv:             "CHATTING_IMAP_PASSWORD",
-		IMAPMailbox:                 "INBOX",
-		IMAPSearch:                  "UNSEEN",
-		IMAPUseSSL:                  true,
-		SMTPHost:                    "",
-		SMTPPort:                    465,
-		SMTPUsername:                "",
-		SMTPPasswordEnv:             "CHATTING_SMTP_PASSWORD",
-		SMTPFrom:                    "",
-		SMTPStartTLS:                false,
-		SMTPUseSSL:                  true,
+		SecretsWorkerURL:        "http://127.0.0.1:9465",
+		RetentionDays:           14,
+		BBMBAddress:             DefaultBBMBAddress,
+		DBPath:                  filepath.Join(os.TempDir(), "chatting-message-handler-state.db"),
+		MaxLoops:                0,
+		PollIntervalSeconds:     DefaultPollIntervalSeconds,
+		MetricsHost:             DefaultMetricsHost,
+		MetricsPort:             DefaultMetricsPort,
+		EgressHTTPPort:          DefaultEgressHTTPPort,
+		WebhookHTTPPort:         DefaultWebhookHTTPPort,
+		GitHubWebhookSecretEnv:  "CHATTING_GITHUB_WEBHOOK_SECRET",
+		GitHubWebhookSelfLogins: []string{},
+		AllowedEgressChannels:   []string{"email", "telegram", "telegram_reaction", "github", "log"},
+		ContextRefs:             []string{},
+		IMAPHost:                "",
+		IMAPPort:                993,
+		IMAPUsername:            "",
+		IMAPPasswordEnv:         "CHATTING_IMAP_PASSWORD",
+		IMAPMailbox:             "INBOX",
+		IMAPSearch:              "UNSEEN",
+		IMAPUseSSL:              true,
+		SMTPHost:                "",
+		SMTPPort:                465,
+		SMTPUsername:            "",
+		SMTPPasswordEnv:         "CHATTING_SMTP_PASSWORD",
+		SMTPFrom:                "",
+		SMTPStartTLS:            false,
+		SMTPUseSSL:              true,
 
 		TelegramEnabled:            false,
 		TelegramBotTokenEnv:        "CHATTING_TELEGRAM_BOT_TOKEN",
@@ -123,7 +119,6 @@ func Defaults() Config {
 		TelegramPollTimeoutSeconds: 20,
 		TelegramAllowedChatIDs:     []string{},
 		TelegramAllowedChannelIDs:  []string{},
-		TelegramAttachmentDir:      "",
 		TelegramContextRefs:        []string{},
 	}
 }
@@ -284,7 +279,6 @@ func (c *Config) fields(payload map[string]json.RawMessage) []field {
 		list(&c.GitHubWebhookReleaseRepositories, "github_webhook_release_repositories"),
 		str(&c.GitHubWebhookUnownedFailureAlertChatID, "github_webhook_unowned_failure_alert_chat_id"),
 		str(&c.InstructionsRepository, "instructions_repository"),
-		list(&c.EgressAttachmentAllowedDirs, "egress_attachment_allowed_dirs"),
 		bind(&c.AllowedEgressChannels, "allowed_egress_channels", decodeAllowedEgressChannels),
 		bind(&c.ContextRefs, "context_refs", decodeContextRefs),
 		str(&c.IMAPHost, "imap_host"),
@@ -293,7 +287,6 @@ func (c *Config) fields(payload map[string]json.RawMessage) []field {
 		str(&c.IMAPPasswordEnv, "imap_password_env"),
 		str(&c.IMAPMailbox, "imap_mailbox"),
 		str(&c.IMAPSearch, "imap_search"),
-		str(&c.IMAPAttachmentDir, "imap_attachment_dir"),
 		boolean(&c.IMAPUseSSL, "imap_use_ssl"),
 		str(&c.SMTPHost, "smtp_host"),
 		posInt(&c.SMTPPort, "smtp_port"),
@@ -317,7 +310,6 @@ func (c *Config) fields(payload map[string]json.RawMessage) []field {
 		posInt(&c.TelegramPollTimeoutSeconds, "telegram_poll_timeout_seconds"),
 		list(&c.TelegramAllowedChatIDs, "telegram_allowed_chat_ids"),
 		list(&c.TelegramAllowedChannelIDs, "telegram_allowed_channel_ids"),
-		str(&c.TelegramAttachmentDir, "telegram_attachment_dir"),
 		str(&c.TelegramWorkspaceForumChatID, "telegram_workspace_forum_chat_id"),
 		bind(&c.TelegramContextRefs, "telegram_context_refs", decodeContextRefs),
 	}

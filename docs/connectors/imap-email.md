@@ -12,7 +12,6 @@ Replies go out over SMTP.
 - `imap_password_env` (default `CHATTING_IMAP_PASSWORD`)
 - `imap_mailbox` (default `INBOX`)
 - `imap_search` (default `UNSEEN`)
-- `imap_attachment_dir` (optional absolute path; defaults to the handler's temporary directory). For separate handler and worker users, pre-create this directory with a shared group, group read/traverse permissions and setgid so files inherit the shared group. The handler needs write access; the worker needs read/traverse access. The handler preserves inherited setgid on message directories, sets them to `0750` and attachments to `0640`, including under a restrictive umask. Handler maintenance (`maintenance_cron`) deletes a message's attachments once they are older than `retention_days`; the message stays in the mailbox and can be retrieved again. Without `maintenance_cron`, configure retention for the directory yourself.
 - `smtp_host`, `smtp_port` (default `465`), `smtp_username`, `smtp_from`
 - `smtp_use_ssl` (default `true`: implicit TLS)
 - `smtp_starttls` (default `false`; `true` upgrades a plain connection, as on port 587, and defaults `smtp_use_ssl` to `false` when omitted)
@@ -46,7 +45,8 @@ It also exposes `POST /api/imap/retrieve` with
 `{"id":"email:<mailbox-hash>:<uidvalidity>:<uid>"}` to retrieve a known
 ingress message, including attachments, without changing its read state or
 re-enqueuing it. The mailbox hash and UID validity must match the current
-mailbox. Use a shared `imap_attachment_dir` for worker access to attachments.
+mailbox. Attachments are returned as `bbmb://` URIs; save one with
+`python3 -P -m app.main_fetch_file <uri> <path>`.
 This endpoint has access to the configured mailbox and must remain restricted
 to trusted local workers. Both routes require `Content-Type: application/json`
 and reject requests with an Origin header. No other mailbox can be selected.

@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,6 +64,28 @@ func (value *Timestamp) UnmarshalJSON(raw []byte) error {
 type AttachmentRef struct {
 	URI  string  `json:"uri"`
 	Name *string `json:"name"`
+	// Data holds a connector's downloaded file until StoreAttachments replaces
+	// it with a URI. It is never serialized.
+	Data []byte `json:"-"`
+}
+
+// StoreAttachments saves each downloaded file with put and refers to it by the
+// returned URI. Connectors leave this to the caller so that an event which is
+// polled repeatedly but never accepted does not store a copy each time.
+func StoreAttachments(ctx context.Context, envelope TaskEnvelope, put func(context.Context, []byte) (string, error)) (TaskEnvelope, error) {
+	stored := make([]AttachmentRef, len(envelope.Attachments))
+	for index, attachment := range envelope.Attachments {
+		if attachment.URI == "" {
+			uri, err := put(ctx, attachment.Data)
+			if err != nil {
+				return TaskEnvelope{}, fmt.Errorf("store attachment: %w", err)
+			}
+			attachment.URI, attachment.Data = uri, nil
+		}
+		stored[index] = attachment
+	}
+	envelope.Attachments = stored
+	return envelope, nil
 }
 
 func (value AttachmentRef) Validate() error {

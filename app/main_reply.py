@@ -5,21 +5,26 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import sys
-import tempfile
 import time
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.broker import EgressQueueMessage, TaskQueueMessage
+from app.broker import (
+    BBMBQueueAdapter,
+    BrokerOperationError,
+    EgressQueueMessage,
+    TaskQueueMessage,
+)
+from app.broker.local_bbmb_client import MAX_FILE_SIZE
 from app.egress_client import DEFAULT_HANDLER_EGRESS_URL, submit_egress
 from app.models import AttachmentRef, OutboundMessage
 from app.state import SQLiteStateStore
 from app.telegram_text import normalize_telegram_outbound_text
 from app.timefmt import format_utc
 from app.worker.main import (
+    DEFAULT_BBMB_ADDRESS,
     WORKER_CONFIG_PATH_ENV_VAR,
     _load_config,
     _resolve_str,
@@ -204,6 +209,8 @@ def _resolve_reply_messages(
             raise ValueError("attachment_path must be absolute")
         if not attachment_path.is_file():
             raise ValueError("attachment_path must point to an existing file")
+        if attachment_path.stat().st_size > MAX_FILE_SIZE:
+            raise ValueError("attachment_path must not exceed 64 MB")
 
         attachment_name = None
         if args.attachment_name is not None:
@@ -245,6 +252,14 @@ def _resolve_reply_messages(
         raise ValueError("message or attachment is required")
 
     return messages
+
+
+def _attachment_name(name: str | None, source: Path) -> str:
+    # The handler sees only this name, and picks photo or document from its
+    # extension.
+    if name is None:
+        return source.name
+    return name if Path(name).suffix else name + source.suffix
 
 
 def _message_event_id(
@@ -289,36 +304,38 @@ def main() -> int:
             for message in outbound_messages
             if message.channel == "telegram_reaction"
         ]
+    broker = BBMBQueueAdapter(
+        address=_resolve_str(
+            config.get("bbmb_address"),
+            default_value=DEFAULT_BBMB_ADDRESS,
+            setting_name="bbmb_address",
+        )
+    )
     results: list[dict[str, object]] = []
     all_delivered = True
     has_transient_failure = False
     delivered_content = False
 
     for outbound_message in outbound_messages:
-        staged_path: Path | None = None
+        file_uri: str | None = None
         send_message = outbound_message
-        staging_dir = os.environ.get("CHATTING_OUTBOUND_ATTACHMENT_DIR")
-        if (
-            staging_dir
-            and outbound_message.channel == "telegram"
-            and outbound_message.attachment
-        ):
-            source = Path(args.attachment_path)
-            fd, name = tempfile.mkstemp(
-                prefix="outbound-", suffix=source.suffix, dir=staging_dir
-            )
-            staged_path = Path(name)
+        if outbound_message.attachment is not None:
+            source = Path(args.attachment_path.strip())
             try:
-                with os.fdopen(fd, "wb") as target, source.open("rb") as src:
-                    shutil.copyfileobj(src, target)
-                    os.fchmod(target.fileno(), 0o640)
-            except BaseException:
-                staged_path.unlink(missing_ok=True)
-                raise
+                file_uri = broker.put_file(source.read_bytes())
+            except BrokerOperationError as error:
+                # Nothing was sent, and the broker may be restarting.
+                all_delivered = False
+                has_transient_failure = True
+                results.append(
+                    {"status": "error", "http_status": 0, "reason": str(error)}
+                )
+                continue
             send_message = replace(
                 outbound_message,
                 attachment=AttachmentRef(
-                    uri=staged_path.as_uri(), name=outbound_message.attachment.name
+                    uri=file_uri,
+                    name=_attachment_name(outbound_message.attachment.name, source),
                 ),
             )
         egress_message = EgressQueueMessage(
@@ -339,10 +356,13 @@ def main() -> int:
         status_code, response = submit_egress(
             handler_egress_url, egress_message.to_dict()
         )
-        # On a timeout the handler may still be reading. Aged temporary files
-        # are removed by the deployment's staging directory cleanup policy.
-        if staged_path is not None and status_code in (200, 202, 413, 422):
-            staged_path.unlink(missing_ok=True)
+        # Otherwise the handler may still need the file, so leave it to expire
+        # in the broker.
+        if file_uri is not None and status_code in (200, 413, 422):
+            try:
+                broker.delete_file(file_uri)
+            except BrokerOperationError:
+                pass
         result_status = (
             str(response.get("status", "")) if isinstance(response, dict) else ""
         )

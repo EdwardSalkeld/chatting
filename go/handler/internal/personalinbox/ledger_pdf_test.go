@@ -6,19 +6,16 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/connectors/jmap"
 )
 
-func TestLedgerAttachmentAPIStagesKnownMessage(t *testing.T) {
-	service, fake, _, _ := fixture(t)
+func TestLedgerAttachmentAPIStoresKnownMessage(t *testing.T) {
+	service, fake, broker, _ := fixture(t)
 	service.Mail = &pdfMail{fakeMail: fake}
-	service.AttachmentRoot = t.TempDir()
 	message := Message{ID: "invoice", LedgerEligible: true, Attachments: []jmap.BodyPart{{Type: "application/pdf", BlobID: "blob1", Size: 100}}}
 	if err := service.Store.insertMessage(context.Background(), message); err != nil {
 		t.Fatal(err)
@@ -29,13 +26,13 @@ func TestLedgerAttachmentAPIStagesKnownMessage(t *testing.T) {
 	response := httptest.NewRecorder()
 	mux.ServeHTTP(response, request)
 	var result struct {
-		Paths []string `json:"paths"`
+		Files []string `json:"files"`
 	}
-	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || len(result.Paths) != 1 {
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || !reflect.DeepEqual(result.Files, []string{"bbmb://1"}) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	if _, err := os.Stat(result.Paths[0]); err != nil {
-		t.Fatal(err)
+	if !reflect.DeepEqual(broker.files, []string{"%PDF-1.4 sample"}) {
+		t.Fatalf("stored files = %q", broker.files)
 	}
 	unknown := httptest.NewRecorder()
 	mux.ServeHTTP(unknown, httptest.NewRequest(http.MethodPost, "/api/personal-inbox/ledger-attachments", strings.NewReader(`{"message_id":"other"}`)))
@@ -47,7 +44,7 @@ func TestLedgerAttachmentAPIStagesKnownMessage(t *testing.T) {
 	if unsafe.Code != http.StatusBadRequest {
 		t.Fatalf("unsafe status %d", unsafe.Code)
 	}
-	service.AttachmentRoot = ""
+	service.Mail = fake // Cannot download PDFs.
 	unavailable := httptest.NewRecorder()
 	mux.ServeHTTP(unavailable, httptest.NewRequest(http.MethodPost, "/api/personal-inbox/ledger-attachments", strings.NewReader(`{"message_id":"invoice"}`)))
 	if unavailable.Code != http.StatusServiceUnavailable {
@@ -55,10 +52,7 @@ func TestLedgerAttachmentAPIStagesKnownMessage(t *testing.T) {
 	}
 }
 
-type pdfMail struct {
-	*fakeMail
-	downloads int
-}
+type pdfMail struct{ *fakeMail }
 
 type failingPDFMail struct{ *fakeMail }
 
@@ -69,7 +63,6 @@ func (mail *failingPDFMail) DownloadPDF(context.Context, string, int64) ([]byte,
 func TestLedgerAttachmentAPISanitizesDownloadError(t *testing.T) {
 	service, fake, _, _ := fixture(t)
 	service.Mail = &failingPDFMail{fakeMail: fake}
-	service.AttachmentRoot = t.TempDir()
 	message := Message{ID: "invoice", LedgerEligible: true, Attachments: []jmap.BodyPart{{Type: "application/pdf", BlobID: "blob1", Size: 100}}}
 	if err := service.Store.insertMessage(context.Background(), message); err != nil {
 		t.Fatal(err)
@@ -84,43 +77,39 @@ func TestLedgerAttachmentAPISanitizesDownloadError(t *testing.T) {
 }
 
 func (mail *pdfMail) DownloadPDF(_ context.Context, _ string, _ int64) ([]byte, error) {
-	mail.downloads++
 	return []byte("%PDF-1.4 sample"), nil
 }
 
-func TestLedgerPDFStagesAndReusesBoundedFiles(t *testing.T) {
-	service, fake, _, _ := fixture(t)
-	mail := &pdfMail{fakeMail: fake}
-	service.Mail = mail
-	service.AttachmentRoot = t.TempDir()
-	message := Message{ID: "mail1", Attachments: []jmap.BodyPart{{Type: "application/pdf", BlobID: "blob1", Size: 100}}}
-	paths, unavailable, err := service.ledgerPDFs(context.Background(), message)
-	if err != nil || unavailable || len(paths) != 1 {
-		t.Fatalf("paths=%v unavailable=%v error=%v", paths, unavailable, err)
+func TestLedgerPDFsAreBounded(t *testing.T) {
+	service, fake, broker, _ := fixture(t)
+	service.Mail = &pdfMail{fakeMail: fake}
+	pdf := jmap.BodyPart{Type: "application/pdf", BlobID: "blob1", Size: 100}
+	large := pdf
+	large.Size = maxLedgerPDFBytes + 1
+	for _, test := range []struct {
+		name        string
+		attachments []jmap.BodyPart
+		files       int
+		unavailable bool
+	}{
+		{"one", []jmap.BodyPart{pdf}, 1, false},
+		{"oversized", []jmap.BodyPart{large}, 0, true},
+		{"too many", []jmap.BodyPart{pdf, pdf, pdf, pdf}, maxLedgerPDFs, true},
+	} {
+		files, unavailable, err := service.ledgerPDFs(context.Background(), Message{ID: "mail1", Attachments: test.attachments})
+		if err != nil || unavailable != test.unavailable || len(files) != test.files {
+			t.Errorf("%s: files=%v unavailable=%v error=%v", test.name, files, unavailable, err)
+		}
 	}
-	data, err := os.ReadFile(paths[0])
-	if err != nil || string(data) != "%PDF-1.4 sample" {
-		t.Fatalf("bad staged PDF: %v", err)
-	}
-	info, err := os.Stat(paths[0])
-	if err != nil || info.Mode().Perm() != 0644 {
-		t.Fatalf("worker cannot read staged PDF: %v", err)
-	}
-	again, unavailable, err := service.ledgerPDFs(context.Background(), message)
-	if err != nil || unavailable || len(again) != 1 || again[0] != paths[0] || mail.downloads != 1 {
-		t.Fatal("retry did not reuse the staged PDF")
-	}
-	message.Attachments[0].Size = maxLedgerPDFBytes + 1
-	_, unavailable, err = service.ledgerPDFs(context.Background(), message)
-	if err != nil || !unavailable {
-		t.Fatal("oversized PDF was not sent for review")
+	broker.failPublish = true
+	if _, _, err := service.ledgerPDFs(context.Background(), Message{ID: "mail1", Attachments: []jmap.BodyPart{pdf}}); err == nil {
+		t.Fatal("storage failure was not reported")
 	}
 }
 
-func TestLedgerPublishesPDFPathToWorker(t *testing.T) {
+func TestLedgerPublishesPDFToWorker(t *testing.T) {
 	service, fake, broker, _ := fixture(t)
 	service.Mail = &pdfMail{fakeMail: fake}
-	service.AttachmentRoot = t.TempDir()
 	service.Config.LedgerURL = "https://ledger.example"
 	message := Message{ID: "mail1", LedgerEligible: true, Mail: Mail{Incomplete: true}, Attachments: []jmap.BodyPart{{Type: "application/pdf", BlobID: "blob1", Size: 100}}}
 	if err := service.Store.insertMessage(context.Background(), message); err != nil {
@@ -133,35 +122,7 @@ func TestLedgerPublishesPDFPathToWorker(t *testing.T) {
 	if len(items) != 1 {
 		t.Fatalf("unexpected task count: %d", len(items))
 	}
-	paths, ok := items[0].Payload["pdf_paths"].([]string)
-	if !ok || len(paths) != 1 {
+	if !reflect.DeepEqual(items[0].Payload["pdf_files"], []string{"bbmb://1"}) {
 		t.Fatalf("missing PDF handoff: %+v", items[0].Payload)
-	}
-	if _, err := os.Stat(paths[0]); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestLedgerCleansStalePDFsWithoutNewMessages(t *testing.T) {
-	service, _, _, _ := fixture(t)
-	service.AttachmentRoot = t.TempDir()
-	service.Config.LedgerURL = "https://ledger.example"
-	dir := filepath.Join(service.AttachmentRoot, "personal-inbox-ledger")
-	if err := os.Mkdir(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(dir, "old.pdf")
-	if err := os.WriteFile(file, []byte("old"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	old := time.Now().Add(-8 * 24 * time.Hour)
-	if err := os.Chtimes(file, old, old); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.publishLedger(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(file); !os.IsNotExist(err) {
-		t.Fatal("stale PDF was not removed")
 	}
 }

@@ -4,17 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/EdwardSalkeld/chatting/go/handler/internal/bbmb"
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/contracts"
 )
 
@@ -202,131 +202,58 @@ func TestTelegramMessageSenderReactionFailurePreservesDescription(t *testing.T) 
 	}
 }
 
-func TestTelegramMessageSenderRejectsAttachmentOutsideAllowedDirs(t *testing.T) {
-	tempDir := t.TempDir()
-	allowedDir := filepath.Join(tempDir, "allowed")
-	if err := os.MkdirAll(allowedDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	// A real file, but outside the allowlist — must be refused before any read.
-	outsidePath := filepath.Join(tempDir, "secret.txt")
-	if err := os.WriteFile(outsidePath, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sender := newTestTelegramSender(t, "http://127.0.0.1", allowedDir)
-
-	err := sender.Send(context.Background(), "12345", contracts.OutboundMessage{
-		Channel: "telegram",
-		Target:  "12345",
-		Attachment: &contracts.AttachmentRef{
-			URI: "file://" + outsidePath,
-		},
-	})
-	if err == nil || err.Error() != "telegram_attachment_path_not_allowed" {
-		t.Fatalf("err = %v, want telegram_attachment_path_not_allowed", err)
-	}
-	// Traversal out of an allowed dir must also be refused.
-	traversal := filepath.Join(allowedDir, "..", "secret.txt")
-	err = sender.Send(context.Background(), "12345", contracts.OutboundMessage{
-		Channel:    "telegram",
-		Target:     "12345",
-		Attachment: &contracts.AttachmentRef{URI: "file://" + traversal},
-	})
-	if err == nil || err.Error() != "telegram_attachment_path_not_allowed" {
-		t.Fatalf("traversal err = %v, want telegram_attachment_path_not_allowed", err)
-	}
-}
-
-func TestTelegramMessageSenderRejectsSymlinksLeadingOutOfAllowedDirs(t *testing.T) {
-	tempDir := t.TempDir()
-	allowedDir := filepath.Join(tempDir, "allowed")
-	outsideDir := filepath.Join(tempDir, "outside")
-	for _, dir := range []string{allowedDir, outsideDir} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	secretPath := filepath.Join(outsideDir, "secret.txt")
-	if err := os.WriteFile(secretPath, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	links := map[string]string{
-		"file-link.txt":     secretPath,
-		"relative-link.txt": filepath.Join("..", "outside", "secret.txt"),
-		"dir-link":          outsideDir,
-		"dangling-link.txt": filepath.Join(outsideDir, "absent.txt"),
-	}
-	for name, target := range links {
-		if err := os.Symlink(target, filepath.Join(allowedDir, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
+func TestTelegramMessageSenderReportsUnavailableAttachments(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		t.Errorf("unexpected Telegram call: %s", request.URL.Path)
 	}))
 	defer server.Close()
-	sender := newTestTelegramSender(t, server.URL, allowedDir)
-
-	for _, name := range []string{"file-link.txt", "relative-link.txt", filepath.Join("dir-link", "secret.txt"), "dangling-link.txt"} {
+	sender := newTestTelegramSender(t, server.URL)
+	sender.getFile = func(_ context.Context, uri string) ([]byte, error) {
+		switch uri {
+		case "bbmb://expired":
+			return nil, fmt.Errorf("get: %w", bbmb.ErrFileUnavailable)
+		case "bbmb://broker-down":
+			return nil, errors.New("connection refused")
+		}
+		t.Errorf("fetched %s", uri)
+		return nil, nil
+	}
+	for _, test := range []struct {
+		uri, want string
+		notSent   bool
+	}{
+		{"https://example.com/image.png", "telegram_attachment_unsupported_uri", false},
+		{"file:///etc/passwd", "telegram_attachment_unsupported_uri", false},
+		{"/etc/passwd", "telegram_attachment_unsupported_uri", false},
+		{"bbmb://expired", "telegram_attachment_missing", false},
+		// Nothing was sent, so this one is worth retrying.
+		{"bbmb://broker-down", "telegram_attachment_fetch_failed", true},
+	} {
 		err := sender.Send(context.Background(), "12345", contracts.OutboundMessage{
-			Channel:    "telegram",
-			Target:     "12345",
-			Attachment: &contracts.AttachmentRef{URI: "file://" + filepath.Join(allowedDir, name)},
+			Channel: "telegram", Target: "12345", Attachment: &contracts.AttachmentRef{URI: test.uri},
 		})
-		if err == nil || err.Error() != "telegram_attachment_path_not_allowed" {
-			t.Errorf("%s: err = %v, want telegram_attachment_path_not_allowed", name, err)
+		if err == nil || err.Error() != test.want || isNotSent(err) != test.notSent {
+			t.Errorf("%s: err = %v, not sent = %v", test.uri, err, isNotSent(err))
 		}
 	}
 }
 
-func TestTelegramMessageSenderFollowsSymlinksThatStayInsideAllowedDirs(t *testing.T) {
-	tempDir := t.TempDir()
-	realDir := filepath.Join(tempDir, "real")
-	if err := os.MkdirAll(realDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(realDir, "report.txt"), []byte("report"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("report.txt", filepath.Join(realDir, "latest.txt")); err != nil {
-		t.Fatal(err)
-	}
-	// The allowed directory may itself be reached through a link.
-	allowedDir := filepath.Join(tempDir, "allowed")
-	if err := os.Symlink(realDir, allowedDir); err != nil {
-		t.Fatal(err)
-	}
-	var multipartCall telegramMultipartCall
+func TestTelegramMessageSenderQuotesAttachmentName(t *testing.T) {
+	var call telegramMultipartCall
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		multipartCall = recordTelegramMultipartCall(t, request)
+		call = recordTelegramMultipartCall(t, request)
 		_ = json.NewEncoder(writer).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": 505}})
 	}))
 	defer server.Close()
-	sender := newTestTelegramSender(t, server.URL, allowedDir)
-
-	if err := sender.Send(context.Background(), "12345", contracts.OutboundMessage{
-		Channel:    "telegram",
-		Target:     "12345",
-		Attachment: &contracts.AttachmentRef{URI: "file://" + filepath.Join(allowedDir, "latest.txt")},
-	}); err != nil {
+	name := `the "final" report.pdf`
+	err := newTestTelegramSender(t, server.URL).Send(context.Background(), "12345", contracts.OutboundMessage{
+		Channel: "telegram", Target: "12345", Attachment: &contracts.AttachmentRef{URI: "bbmb://report", Name: &name},
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if multipartCall.fileName != "latest.txt" || multipartCall.fileBody != "report" {
-		t.Fatalf("multipart call = %#v", multipartCall)
-	}
-}
-
-func TestTelegramMessageSenderRejectsUnsupportedAttachmentURI(t *testing.T) {
-	sender := newTestTelegramSender(t, "http://127.0.0.1")
-	err := sender.Send(context.Background(), "12345", contracts.OutboundMessage{
-		Channel: "telegram",
-		Target:  "12345",
-		Attachment: &contracts.AttachmentRef{
-			URI: "https://example.com/image.png",
-		},
-	})
-	if err == nil || err.Error() != "telegram_attachment_unsupported_uri" {
-		t.Fatalf("error = %v", err)
+	if call.fileName != name || call.fileBody != "bbmb://report" {
+		t.Fatalf("multipart call = %#v", call)
 	}
 }
 
@@ -391,12 +318,13 @@ type telegramMultipartCall struct {
 	fileBody  string
 }
 
-func newTestTelegramSender(t *testing.T, apiBaseURL string, allowedDirs ...string) *TelegramMessageSender {
+// newTestTelegramSender uses each attachment's URI as its contents.
+func newTestTelegramSender(t *testing.T, apiBaseURL string) *TelegramMessageSender {
 	t.Helper()
 	sender, err := NewTelegramMessageSender(TelegramConfig{
-		BotToken:              "token",
-		APIBaseURL:            apiBaseURL,
-		AttachmentAllowedDirs: allowedDirs,
+		BotToken:   "token",
+		APIBaseURL: apiBaseURL,
+		GetFile:    func(_ context.Context, uri string) ([]byte, error) { return []byte(uri), nil },
 	})
 	if err != nil {
 		t.Fatal(err)

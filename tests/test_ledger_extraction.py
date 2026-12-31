@@ -4,6 +4,10 @@ from types import SimpleNamespace
 from app.ledger_extraction import normalize_facts, scheduled_automatic_payment_date
 from app import personal_inbox
 from app.worker.personal_inbox import prepare
+from tests.fake_files import FakeFileBroker
+
+PDFS = FakeFileBroker()
+PDF = PDFS.put_file(b"%PDF-1.4 fake")
 
 
 def test_delivery_notice_without_financial_details_is_not_spend(monkeypatch):
@@ -29,7 +33,9 @@ def test_delivery_notice_without_financial_details_is_not_spend(monkeypatch):
         "codex_structured",
         lambda *a, **k: pytest.fail("delivery notice reached extraction"),
     )
-    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    result = personal_inbox.extract_ledger(
+        task, jev_key="test", summary_model="", get_file=PDFS.get_file
+    )
     assert result["relevant"] is False
     assert result["fields"] == {}
 
@@ -102,7 +108,9 @@ def test_invoice_recorded_with_scheduled_payment_date(monkeypatch):
     monkeypatch.setattr(
         personal_inbox, "codex_structured", lambda *a, **k: next(answers)
     )
-    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    result = personal_inbox.extract_ledger(
+        task, jev_key="test", summary_model="", get_file=PDFS.get_file
+    )
     assert result["relevant"] is True
     assert result["order_reference"] == "1622000"
     assert result["fields"]["date"] == "2026-12-21"
@@ -159,7 +167,7 @@ def test_extraction_refuses_suspicious_mail_before_codex(monkeypatch):
         "codex_structured",
         lambda *a, **k: pytest.fail("unsafe mail reached Codex"),
     )
-    key, work = prepare(task, jev_key="test", summary_model="")
+    key, work = prepare(task, jev_key="test", summary_model="", get_file=PDFS.get_file)
     assert key == "ledger:message1"
     assert work()["relevant"] is False
 
@@ -201,7 +209,9 @@ def test_extraction_outputs_only_structured_facts(monkeypatch):
     monkeypatch.setattr(
         personal_inbox, "codex_structured", lambda *a, **k: next(responses)
     )
-    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    result = personal_inbox.extract_ledger(
+        task, jev_key="test", summary_model="", get_file=PDFS.get_file
+    )
     assert result["order_reference"] == "ORD-1234"
     assert result["fields"]["needs_review"] is True
     assert "private body" not in str(result)
@@ -252,9 +262,13 @@ def test_promotional_offer_requires_real_evidence(monkeypatch, decision, quote, 
     )
     if raises:
         with pytest.raises(ValueError):
-            personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+            personal_inbox.extract_ledger(
+                task, jev_key="test", summary_model="", get_file=PDFS.get_file
+            )
     else:
-        result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+        result = personal_inbox.extract_ledger(
+            task, jev_key="test", summary_model="", get_file=PDFS.get_file
+        )
         assert result["relevant"] is False
         assert result["fields"] == {}
 
@@ -298,7 +312,9 @@ def test_invalid_quote_gets_one_independent_retry(monkeypatch):
         return next(responses)
 
     monkeypatch.setattr(personal_inbox, "codex_structured", model)
-    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    result = personal_inbox.extract_ledger(
+        task, jev_key="test", summary_model="", get_file=PDFS.get_file
+    )
     assert result["fields"]["amount"] == "14.43"
     assert len(calls) == 3
     assert "previous quotation was not" in calls[-1]
@@ -350,7 +366,9 @@ def test_renewal_notice_is_not_an_issued_invoice(monkeypatch, invoice):
         }
 
     monkeypatch.setattr(personal_inbox, "codex_structured", model)
-    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    result = personal_inbox.extract_ledger(
+        task, jev_key="test", summary_model="", get_file=PDFS.get_file
+    )
     assert result["relevant"] is invoice
     assert "renewal" in prompts[0] and "renewal" in prompts[1]
     assert "invoice" in prompts[0] and "invoice" in prompts[1]
@@ -388,7 +406,9 @@ def test_extraction_never_passes_unscreened_tail(monkeypatch):
 
     monkeypatch.setattr(personal_inbox, "jev_triage", screen)
     monkeypatch.setattr(personal_inbox, "codex_structured", extract)
-    personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    personal_inbox.extract_ledger(
+        task, jev_key="test", summary_model="", get_file=PDFS.get_file
+    )
     assert len(seen[0]) == personal_inbox.LEDGER_EXCERPT_CHARS
 
 
@@ -420,26 +440,21 @@ def test_attachment_invoice_review_requires_quoted_evidence(monkeypatch):
     }
     monkeypatch.setattr(personal_inbox, "codex_structured", lambda *a, **k: response)
     assert (
-        personal_inbox.extract_ledger(task, jev_key="test", summary_model="")[
-            "attachment_review"
-        ]
+        personal_inbox.extract_ledger(
+            task, jev_key="test", summary_model="", get_file=PDFS.get_file
+        )["attachment_review"]
         is True
     )
     response["attachment_quote"] = "this is a fabricated invoice quote"
     assert (
-        personal_inbox.extract_ledger(task, jev_key="test", summary_model="")[
-            "attachment_review"
-        ]
+        personal_inbox.extract_ledger(
+            task, jev_key="test", summary_model="", get_file=PDFS.get_file
+        )["attachment_review"]
         is False
     )
 
 
-def test_pdf_pages_are_used_for_extraction_and_verification(monkeypatch, tmp_path):
-    root = tmp_path / "shared"
-    root.mkdir()
-    pdf = root / ("a" * 64 + ".pdf")
-    pdf.write_bytes(b"%PDF-1.4 fake")
-    monkeypatch.setenv("CHATTING_PERSONAL_PDF_ROOT", str(root))
+def test_pdf_pages_are_used_for_extraction_and_verification(monkeypatch):
     monkeypatch.setattr(
         personal_inbox,
         "jev_triage",
@@ -484,15 +499,24 @@ def test_pdf_pages_are_used_for_extraction_and_verification(monkeypatch, tmp_pat
             "body": "Your invoice is attached.",
             "incomplete": True,
         },
-        "pdf_paths": [str(pdf)],
+        "pdf_files": [PDF],
     }
-    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    result = personal_inbox.extract_ledger(
+        task, jev_key="test", summary_model="", get_file=PDFS.get_file
+    )
     assert result["fields"]["amount"] == "42.50"
     assert len(calls) == 2 and result["attachment_review"] is False
 
 
-def test_unreadable_pdf_requests_review(monkeypatch, tmp_path):
-    monkeypatch.setenv("CHATTING_PERSONAL_PDF_ROOT", str(tmp_path))
+@pytest.mark.parametrize(
+    "pdfs",
+    [
+        {"pdf_files": ["bbmb://expired"]},
+        # Queued before files moved to the broker.
+        {"pdf_paths": ["/srv/shared/old.pdf"]},
+    ],
+)
+def test_unavailable_pdf_requests_review(monkeypatch, pdfs):
     monkeypatch.setattr(
         personal_inbox,
         "jev_triage",
@@ -521,12 +545,12 @@ def test_unreadable_pdf_requests_review(monkeypatch, tmp_path):
             "body": "Your invoice is attached.",
             "incomplete": True,
         },
-        "pdf_paths": [str(tmp_path / ("a" * 64 + ".pdf"))],
+        **pdfs,
     }
     assert (
-        personal_inbox.extract_ledger(task, jev_key="test", summary_model="")[
-            "attachment_review"
-        ]
+        personal_inbox.extract_ledger(
+            task, jev_key="test", summary_model="", get_file=PDFS.get_file
+        )["attachment_review"]
         is True
     )
 
@@ -571,10 +595,7 @@ def test_uncertain_visual_verification_requests_review(monkeypatch):
     assert result["relevant"] is False and result["attachment_review"] is True
 
 
-def test_large_page_count_requests_review_without_rendering(monkeypatch, tmp_path):
-    pdf = tmp_path / ("b" * 64 + ".pdf")
-    pdf.write_bytes(b"%PDF-1.4 fake")
-    monkeypatch.setenv("CHATTING_PERSONAL_PDF_ROOT", str(tmp_path))
+def test_large_page_count_requests_review_without_rendering(monkeypatch):
     monkeypatch.setattr(
         personal_inbox,
         "jev_triage",
@@ -609,12 +630,12 @@ def test_large_page_count_requests_review_without_rendering(monkeypatch, tmp_pat
             "body": "Your invoice is attached.",
             "incomplete": True,
         },
-        "pdf_paths": [str(pdf)],
+        "pdf_files": [PDF],
     }
     assert (
-        personal_inbox.extract_ledger(task, jev_key="test", summary_model="")[
-            "attachment_review"
-        ]
+        personal_inbox.extract_ledger(
+            task, jev_key="test", summary_model="", get_file=PDFS.get_file
+        )["attachment_review"]
         is True
     )
 
@@ -654,5 +675,7 @@ def test_unavailable_pdf_does_not_alert_when_email_has_amount(monkeypatch):
         },
         "pdf_unavailable": True,
     }
-    result = personal_inbox.extract_ledger(task, jev_key="test", summary_model="")
+    result = personal_inbox.extract_ledger(
+        task, jev_key="test", summary_model="", get_file=PDFS.get_file
+    )
     assert result["fields"]["amount"] == "4.70" and result["attachment_review"] is False

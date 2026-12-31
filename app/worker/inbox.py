@@ -7,6 +7,7 @@ import logging
 import time
 from bisect import bisect_right
 from dataclasses import dataclass, field
+from pathlib import Path
 from threading import Event, Thread
 
 from app.broker import (
@@ -17,6 +18,7 @@ from app.broker import (
 )
 from app.broker.constants import WORK_QUEUE_PREFIX
 from app.broker.local_bbmb_client import DEFAULT_IO_TIMEOUT_SECONDS, NotFoundError
+from app.files import save_attachments
 from app.state import SQLiteStateStore
 from app.state.sqlite_store import PickupBusy
 from app.worker.activity import WorkerActivityMonitor
@@ -35,6 +37,7 @@ class InboxCollector:
     store: SQLiteStateStore
     activity_monitor: WorkerActivityMonitor
     pickup_timeout_seconds: int
+    workspace_root: Path = field(kw_only=True)
     notification_triage: NotificationTriage | None = None
     capacity: int = 8
     _last_queue: str = field(init=False, default="")
@@ -162,6 +165,9 @@ class InboxCollector:
                 json.dumps(picked.payload),
             )
             return True
+        # A broker failure here leaves the pickup guard and lease in place, so the
+        # task is redelivered in order.
+        task_message = save_attachments(task_message, self.broker, self.workspace_root)
         metadata = task_message.envelope.reply_channel.metadata
         needs_triage = bool(
             self.notification_triage is not None

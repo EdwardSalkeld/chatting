@@ -15,7 +15,13 @@ import (
 	"time"
 )
 
-const MaxMessageSize = 1024 * 1024
+const (
+	MaxMessageSize = 1024 * 1024
+	MaxFileSize    = 64 * 1024 * 1024
+)
+
+// FileScheme prefixes the ID of a stored file wherever a message refers to it.
+const FileScheme = "bbmb://"
 
 // DefaultIOTimeout bounds one request/response exchange with the broker. A
 // pickup that asks the broker to wait gets the wait added on top, so an idle
@@ -27,6 +33,8 @@ const (
 	commandAddMessage        byte = 0x02
 	commandPickupWithReceipt byte = 0x05
 	commandAcknowledge       byte = 0x06
+	commandPutFile           byte = 0x08
+	commandGetFile           byte = 0x09
 )
 
 const (
@@ -41,6 +49,7 @@ const (
 var (
 	ErrQueueEmpty      = errors.New("queue is empty")
 	ErrNotFound        = errors.New("delivery expired, reassigned or already removed")
+	ErrFileUnavailable = errors.New("file expired, deleted or damaged")
 	ErrInvalidChecksum = errors.New("server rejected checksum")
 	ErrMessageTooLarge = errors.New("message too large")
 	ErrServer          = errors.New("server internal error")
@@ -135,7 +144,7 @@ func (client *Client) AddMessage(ctx context.Context, queueName string, content 
 	if len(content) > MaxMessageSize {
 		return "", ErrMessageTooLarge
 	}
-	checksum := checksum(content)
+	checksum := checksum([]byte(content))
 	payload := writeString(queueName)
 	payload = append(payload, writeString(content)...)
 	payload = append(payload, writeString(checksum)...)
@@ -252,6 +261,66 @@ func (client *Client) Acknowledge(ctx context.Context, queueName string, guid, r
 	}
 }
 
+// PutFile stores data and returns its ID. The broker deletes it after a
+// configured lifetime.
+func (client *Client) PutFile(ctx context.Context, data []byte) (string, error) {
+	if len(data) > MaxFileSize {
+		return "", ErrMessageTooLarge
+	}
+	payload := append(writeString(checksum(data)), data...)
+	response, err := client.roundTrip(ctx, commandPutFile, payload, 0)
+	if err != nil {
+		return "", err
+	}
+	status, offset, err := readStatus(response)
+	if err != nil {
+		return "", err
+	}
+	switch status {
+	case statusOK:
+		id, _, err := readString(response, offset)
+		return id, err
+	case statusInvalidChecksum:
+		return "", ErrInvalidChecksum
+	case statusMessageTooLarge:
+		return "", ErrMessageTooLarge
+	case statusInternalError:
+		return "", ErrServer
+	default:
+		return "", fmt.Errorf("put_file_failed_status:%d", status)
+	}
+}
+
+// GetFile leaves the file in place, so a retry can fetch it again.
+func (client *Client) GetFile(ctx context.Context, id string) ([]byte, error) {
+	response, err := client.roundTrip(ctx, commandGetFile, writeString(id), 0)
+	if err != nil {
+		return nil, err
+	}
+	status, offset, err := readStatus(response)
+	if err != nil {
+		return nil, err
+	}
+	switch status {
+	case statusOK:
+		want, offset, err := readString(response, offset)
+		if err != nil {
+			return nil, err
+		}
+		data := response[offset:]
+		if checksum(data) != want {
+			return nil, ErrFileUnavailable
+		}
+		return data, nil
+	case statusNotFound:
+		return nil, ErrFileUnavailable
+	case statusInternalError:
+		return nil, ErrServer
+	default:
+		return nil, fmt.Errorf("get_file_failed_status:%d", status)
+	}
+}
+
 // roundTrip uses a fresh connection per request, so a timed-out or cancelled
 // exchange never leaves a half-read connection behind for the next call.
 func (client *Client) roundTrip(ctx context.Context, command byte, payload []byte, brokerWait time.Duration) ([]byte, error) {
@@ -355,6 +424,27 @@ func (adapter *Adapter) Ack(ctx context.Context, queueName string, guid, receipt
 	return nil
 }
 
+// PutFile stores data and returns the URI to send in its place.
+func (adapter *Adapter) PutFile(ctx context.Context, data []byte) (string, error) {
+	id, err := adapter.client.PutFile(ctx, data)
+	if err != nil {
+		return "", fmt.Errorf("put_file_failed: %w", err)
+	}
+	return FileScheme + id, nil
+}
+
+func (adapter *Adapter) GetFile(ctx context.Context, uri string) ([]byte, error) {
+	id, ok := strings.CutPrefix(uri, FileScheme)
+	if !ok {
+		return nil, errors.New("get_file_failed: not a stored file")
+	}
+	data, err := adapter.client.GetFile(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("get_file_failed: %w", err)
+	}
+	return data, nil
+}
+
 func normalizeAddress(address string) string {
 	address = strings.TrimSpace(address)
 	if _, _, err := net.SplitHostPort(address); err == nil {
@@ -370,8 +460,8 @@ func validateQueueName(queueName string) error {
 	return nil
 }
 
-func checksum(content string) string {
-	sum := sha256.Sum256([]byte(content))
+func checksum(content []byte) string {
+	sum := sha256.Sum256(content)
 	return hex.EncodeToString(sum[:])
 }
 

@@ -40,6 +40,7 @@ const (
 type Broker interface {
 	EnsureQueue(context.Context, string) error
 	PublishJSON(context.Context, string, map[string]any) (string, error)
+	PutFile(context.Context, []byte) (string, error)
 	PickupJSON(context.Context, string, int, int) (*bbmb.PickedMessage, error)
 	Ack(context.Context, string, string, string) error
 }
@@ -163,15 +164,14 @@ type Performer interface {
 
 type Service struct {
 	// Ledger is nil unless an agent investigates possible duplicates.
-	Ledger         LedgerReviewer
-	Config         Config
-	Store          *Store
-	Broker         Broker
-	Mail           Mailbox
-	Folders        *Resolver
-	Performer      Performer
-	Now            func() time.Time
-	AttachmentRoot string
+	Ledger    LedgerReviewer
+	Config    Config
+	Store     *Store
+	Broker    Broker
+	Mail      Mailbox
+	Folders   *Resolver
+	Performer Performer
+	Now       func() time.Time
 
 	mu        sync.Mutex
 	accountMu sync.RWMutex

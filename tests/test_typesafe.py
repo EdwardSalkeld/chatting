@@ -6,6 +6,7 @@ import urllib.error
 from unittest.mock import patch
 from types import SimpleNamespace
 
+from tests.fake_files import FakeFileBroker
 from app import typesafe
 from app.worker.personal_inbox import process_one
 from tests.test_personal_inbox import jev_answer, mail_task
@@ -25,7 +26,7 @@ class TypeSafeTransportTests(unittest.TestCase):
     def test_recovered_429_is_cached_before_ack_replay(self):
         outputs = []
 
-        class Broker:
+        class Broker(FakeFileBroker):
             failed_ack = False
 
             def pickup_json(self, *args, **kwargs):

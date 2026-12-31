@@ -66,7 +66,11 @@ class WorkerInboxTests(unittest.TestCase):
             [HEARTBEATS],
         ]
         collector = InboxCollector(
-            broker, self.store, WorkerActivityMonitor(store=self.store), 20
+            broker,
+            self.store,
+            WorkerActivityMonitor(store=self.store),
+            20,
+            workspace_root=Path("workspaces"),
         )
         with sqlite3.connect(self.db_path) as writer:
             writer.execute("BEGIN IMMEDIATE")
@@ -96,7 +100,11 @@ class WorkerInboxTests(unittest.TestCase):
         broker.list_available_queues.return_value = [HEARTBEATS]
         broker.pickup_json.side_effect = [None, TimeoutError()]
         collector = InboxCollector(
-            broker, self.store, WorkerActivityMonitor(store=self.store), 20
+            broker,
+            self.store,
+            WorkerActivityMonitor(store=self.store),
+            20,
+            workspace_root=Path("workspaces"),
         )
         self.assertFalse(collector.collect_once(HEARTBEATS))
         with self.assertRaises(TimeoutError):
@@ -108,7 +116,11 @@ class WorkerInboxTests(unittest.TestCase):
         task = _telegram_task(1)
         broker = Mock()
         collector = InboxCollector(
-            broker, self.store, WorkerActivityMonitor(store=self.store), 20
+            broker,
+            self.store,
+            WorkerActivityMonitor(store=self.store),
+            20,
+            workspace_root=Path("workspaces"),
         )
         attempting = Event()
         connect = self.store._connect
@@ -155,7 +167,13 @@ class WorkerInboxTests(unittest.TestCase):
 
         def collector():
             store = SQLiteStateStore(self.db_path)
-            return InboxCollector(broker, store, WorkerActivityMonitor(store=store), 20)
+            return InboxCollector(
+                broker,
+                store,
+                WorkerActivityMonitor(store=store),
+                20,
+                workspace_root=Path("workspaces"),
+            )
 
         with self.assertRaises(TimeoutError):
             collector().collect_once()
@@ -172,7 +190,12 @@ class WorkerInboxTests(unittest.TestCase):
             guid="new", receipt="r", payload=second.to_dict()
         )
         collector = InboxCollector(
-            broker, self.store, WorkerActivityMonitor(store=self.store), 20, capacity=1
+            broker,
+            self.store,
+            WorkerActivityMonitor(store=self.store),
+            20,
+            capacity=1,
+            workspace_root=Path("workspaces"),
         )
         self.assertTrue(collector.collect_once())
         self.assertFalse(collector.collect_once())
@@ -398,6 +421,7 @@ class WorkerInboxTests(unittest.TestCase):
             store=store,
             activity_monitor=WorkerActivityMonitor(store=store),
             pickup_timeout_seconds=20,
+            workspace_root=Path("workspaces"),
         )
 
         self.assertTrue(collector.collect_once())
@@ -435,6 +459,7 @@ class WorkerInboxTests(unittest.TestCase):
             store=store,
             activity_monitor=WorkerActivityMonitor(store=store),
             pickup_timeout_seconds=20,
+            workspace_root=Path("workspaces"),
         )
         self.assertTrue(collector.collect_once())
         self.assertTrue(collector.collect_once())
@@ -460,6 +485,7 @@ class WorkerInboxTests(unittest.TestCase):
             store=self.store,
             activity_monitor=WorkerActivityMonitor(store=self.store),
             pickup_timeout_seconds=20,
+            workspace_root=Path("workspaces"),
         )
         self.assertTrue(collector.collect_once())
         self.assertEqual(broker.acked, ("bad-shape", "receipt-1"))
@@ -489,6 +515,7 @@ class WorkerInboxTests(unittest.TestCase):
             store=self.store,
             activity_monitor=WorkerActivityMonitor(store=self.store),
             pickup_timeout_seconds=20,
+            workspace_root=Path("workspaces"),
         )
         with patch.object(
             self.store,

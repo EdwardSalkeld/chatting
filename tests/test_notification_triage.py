@@ -154,7 +154,12 @@ class NotificationTriageTests(unittest.TestCase):
         triage = Mock()
         triage.forward.side_effect = slow_forward
         collector = InboxCollector(
-            broker, store, WorkerActivityMonitor(store=store), 1, triage
+            broker,
+            store,
+            WorkerActivityMonitor(store=store),
+            1,
+            triage,
+            workspace_root=Path("workspaces"),
         )
         self.assertTrue(collector.collect_once())
         thread = Thread(target=collector.triage_once)
@@ -183,11 +188,21 @@ class NotificationTriageTests(unittest.TestCase):
         )
         store = SQLiteStateStore(self.path + ".worker")
         collector = InboxCollector(
-            broker, store, WorkerActivityMonitor(store=store), 1, self.triage()
+            broker,
+            store,
+            WorkerActivityMonitor(store=store),
+            1,
+            self.triage(),
+            workspace_root=Path("workspaces"),
         )
         self.assertTrue(collector.collect_once())
         restarted = InboxCollector(
-            broker, store, WorkerActivityMonitor(store=store), 1, self.triage()
+            broker,
+            store,
+            WorkerActivityMonitor(store=store),
+            1,
+            self.triage(),
+            workspace_root=Path("workspaces"),
         )
         self.assertTrue(restarted.triage_once())
         self.assertEqual(len(store.list_replayable_egress_outbox_events()), 1)
@@ -210,7 +225,12 @@ class NotificationTriageTests(unittest.TestCase):
         triage = Mock()
         triage.forward.return_value = True
         collector = InboxCollector(
-            broker, store, WorkerActivityMonitor(store=store), 1, triage
+            broker,
+            store,
+            WorkerActivityMonitor(store=store),
+            1,
+            triage,
+            workspace_root=Path("workspaces"),
         )
         collector.collect_once()
         collector.collect_once()
@@ -233,11 +253,21 @@ class NotificationTriageTests(unittest.TestCase):
         )
         store = SQLiteStateStore(self.path + ".worker")
         collector = InboxCollector(
-            broker, store, WorkerActivityMonitor(store=store), 1, self.triage()
+            broker,
+            store,
+            WorkerActivityMonitor(store=store),
+            1,
+            self.triage(),
+            workspace_root=Path("workspaces"),
         )
         self.assertTrue(collector.collect_once())
         restarted = InboxCollector(
-            broker, store, WorkerActivityMonitor(store=store), 1, None
+            broker,
+            store,
+            WorkerActivityMonitor(store=store),
+            1,
+            None,
+            workspace_root=Path("workspaces"),
         )
         self.assertTrue(restarted.triage_once())
         self.assertIsNotNone(store.claim_next_inbox_task())
@@ -257,7 +287,12 @@ class NotificationTriageTests(unittest.TestCase):
         )
         store = SQLiteStateStore(db_path)
         collector = InboxCollector(
-            broker, store, WorkerActivityMonitor(store=store), 1, self.triage()
+            broker,
+            store,
+            WorkerActivityMonitor(store=store),
+            1,
+            self.triage(),
+            workspace_root=Path("workspaces"),
         )
         collector.collect_once()
         with sqlite3.connect(db_path) as connection:
@@ -290,7 +325,12 @@ class NotificationTriageTests(unittest.TestCase):
         broker.ack.side_effect = [OSError("lost ack"), None]
         store = SQLiteStateStore(self.path + ".worker")
         collector = InboxCollector(
-            broker, store, WorkerActivityMonitor(store=store), 1, self.triage()
+            broker,
+            store,
+            WorkerActivityMonitor(store=store),
+            1,
+            self.triage(),
+            workspace_root=Path("workspaces"),
         )
         self.assertTrue(collector.collect_once())
         self.assertTrue(collector.triage_once())
@@ -320,7 +360,9 @@ class NotificationTriageTests(unittest.TestCase):
         )
         store = SQLiteStateStore(self.path + ".worker")
         monitor = WorkerActivityMonitor(store=store)
-        collector = InboxCollector(broker, store, monitor, 1, self.triage())
+        collector = InboxCollector(
+            broker, store, monitor, 1, self.triage(), workspace_root=Path("workspaces")
+        )
         self.assertTrue(collector.collect_once())
         self.assertTrue(collector.triage_once())
         self.assertIsNone(store.claim_next_inbox_task())
