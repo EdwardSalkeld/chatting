@@ -35,7 +35,10 @@ worker and do not require the operator wrappers.
 | Platform | `chatting-platform --config /path/to/platform.json` | `127.0.0.1:9466` unified platform interface |
 | Worker | `chatting-worker --config /path/to/worker.json` | `9465` activity UI |
 
-Listener addresses and ports are configurable. Keep control and UI endpoints
+The handler's metrics/admin address and port, the platform's address and port,
+and the ports of the other listeners are configurable (`activity_port` for the
+worker). The egress and webhook listeners always bind loopback;
+the worker's binds all interfaces, so restrict it with a firewall. Keep control and UI endpoints
 private; expose only the intended webhook paths through an ingress proxy.
 
 The handler's metrics/admin listener serves `/metrics`, the `/schedules`,

@@ -39,7 +39,8 @@ confirm unrelated app endpoints are inaccessible through the proxy.
 requires a valid `X-Hub-Signature-256` HMAC-SHA256 over the exact request body.
 The key comes from the environment variable named by `github_webhook_secret_env`
 (default `CHATTING_GITHUB_WEBHOOK_SECRET`). Supply that variable in the
-handler process environment. Missing configuration returns 503; missing or
+handler process environment. Without it the endpoint returns 503, and the
+handler refuses to start if delivery is enabled. Missing or
 invalid signatures return 401 without logging the payload. Signed invalid JSON
 returns 400. By default this endpoint only logs and records ownership; delivery
 requires `github_webhook_delivery_enabled: true`. It makes no GitHub API calls.

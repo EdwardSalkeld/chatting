@@ -80,7 +80,7 @@ jobs:
 
       - name: Run Go handler tests
         working-directory: go/handler
-        run: go test ./...
+        run: go test -race ./...
 
       - name: Run go vet
         working-directory: go/handler

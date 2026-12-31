@@ -160,6 +160,9 @@ func newRuntimeRunner(ctx context.Context, config handlerconfig.Config) (_ runne
 		connectors = append(connectors, secretService)
 	}
 	if config.GitHubWebhookDeliveryEnabled {
+		if os.Getenv(config.GitHubWebhookSecretEnv) == "" {
+			return nil, fmt.Errorf("missing GitHub webhook secret env var: %s", config.GitHubWebhookSecretEnv)
+		}
 		connectors = append(connectors, webhooks.Connector{Store: store})
 	}
 	scheduleConnector, err := schedule.NewFromSource(schedule.NewStoreSource(store), nil)

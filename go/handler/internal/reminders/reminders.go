@@ -254,7 +254,7 @@ func decodeReminderInput(writer http.ResponseWriter, request *http.Request) (sql
 		writeAPIError(writer, http.StatusBadRequest, "idempotency_key is required")
 		return sqlitestate.ReminderInput{}, false
 	}
-	if err := validateStringList(body.ContextRefs, "context_refs"); err != nil {
+	if err := contracts.ValidateContextRefs(body.ContextRefs); err != nil {
 		writeAPIError(writer, http.StatusBadRequest, err.Error())
 		return sqlitestate.ReminderInput{}, false
 	}

@@ -148,6 +148,7 @@ func TestReminderErrorsIncludeCorrectiveUsage(t *testing.T) {
 	}{
 		{"timezone-less", `{"run_at":"2026-08-15T14:30:00","prompt":"x"}`, "run_at must be RFC3339 with Z or an explicit UTC offset"},
 		{"unknown-field", `{"surprise":true}`, `malformed request body: json: unknown field "surprise"`},
+		{"bare-context-path", strings.Replace(validBody("bare", "x"), "repo:/workspace", "/workspace", 1), `context_refs[0] must use repo:/absolute/path (for example repo:/workspace/memory); got "/workspace"`},
 		{"trailing-object", validBody("trailing", "x") + ` {}`, "request body must contain one JSON object"},
 	}
 	for _, test := range tests {

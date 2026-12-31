@@ -8,7 +8,7 @@
 
 - Sync env: `uv sync`
 - Python tests: `uv run pytest -n auto`
-- Go tests: `cd go/handler && go test ./...`
+- Go tests: `cd go/handler && go test ./...`; CI also requires `go vet ./...` and an empty `gofmt -l .`
 - Lint: `uv run ruff check app tests` and `uv run pyright app/`
 - Format: `uv run ruff format app tests`; check with `uv run ruff format --check app tests`.
 - Use Ruff's Python 3.14 formatting, including unparenthesized multi-exception handlers where permitted. CI enforces this; handlers with `as` still require parentheses.

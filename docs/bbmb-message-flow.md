@@ -367,7 +367,7 @@ reminders carry their own `prompt_context`; reminders also add a fixed source in
 
 - `poll_timeout_seconds`: visibility timeout (minimum 20 seconds) for ordinary task deliveries.
   The collector long-polls for one second.
-- `sleep_seconds`: delay between empty polls.
+- `sleep_seconds`: delay between passes of the worker's main loop (default `1`).
 - `max_attempts`: retry budget before the task becomes a dead letter.
 - `codex_command`, `codex_working_dir`: shape the executor subprocess.
 - `workspace_root`, `executor_pool_size`: see [Operations](operations.md#worker).
