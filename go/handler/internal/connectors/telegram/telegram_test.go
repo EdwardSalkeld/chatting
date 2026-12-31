@@ -196,6 +196,52 @@ func TestAttachmentFailureRetriesWithoutLosingUpdates(t *testing.T) {
 	}
 }
 
+func TestUnavailableAttachmentStopsBlockingLaterMessages(t *testing.T) {
+	for _, test := range []struct{ name, message, want string }{
+		{"photo", `"photo":[{"file_id":"bad"}]`, "[photo not downloaded: Telegram download failed]"},
+		{"captioned photo", `"caption":"look","photo":[{"file_id":"bad"}]`, "look\n\n[photo not downloaded: Telegram download failed]"},
+		{"document", `"document":{"file_id":"bad","file_name":"a.pdf"}`, "[document not downloaded: a.pdf]"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			start := time.Now()
+			now := start
+			client := &fakeHTTPClient{do: func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/getUpdates") {
+					return jsonResponse(`{"ok":true,"result":[{"update_id":1,"message":{"message_id":1,"chat":{"id":5,"type":"private"},` + test.message + `}},{"update_id":2,"message":{"message_id":2,"chat":{"id":5,"type":"private"},"text":"next"}}]}`), nil
+				}
+				response := jsonResponse(`{"ok":false}`)
+				response.StatusCode = http.StatusBadRequest
+				return response, nil
+			}}
+			c, err := New(Config{BotToken: "token", HTTPClient: client, Now: func() time.Time { return now }, AttachmentRootDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for polls := 0; polls < 20; polls++ {
+				got, err := c.Poll(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(got) == 0 {
+					now = c.nextPollAt
+					continue
+				}
+				if len(got) != 2 || got[0].Content != test.want || len(got[0].Attachments) != 0 || got[1].Content != "next" {
+					t.Fatalf("got = %#v", got)
+				}
+				if waited := now.Sub(start); waited < time.Minute || waited > 3*time.Minute {
+					t.Fatalf("gave up after %s", waited)
+				}
+				if *c.nextOffset != 3 || c.attachmentDelay != 0 {
+					t.Fatalf("offset = %d, delay = %s", *c.nextOffset, c.attachmentDelay)
+				}
+				return
+			}
+			t.Fatal("attachment still blocks later messages")
+		})
+	}
+}
+
 func TestAttachmentCancellationPropagates(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	client := &fakeHTTPClient{do: func(req *http.Request) (*http.Response, error) {

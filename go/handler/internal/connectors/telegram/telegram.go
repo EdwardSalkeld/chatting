@@ -64,6 +64,8 @@ type Connector struct {
 	pollDelay         time.Duration
 	nextPollAt        time.Time
 	attachmentDelay   time.Duration
+	// attachmentUpdateID is the update whose attachment is being retried.
+	attachmentUpdateID int64
 }
 
 func New(config Config) (*Connector, error) {
@@ -172,7 +174,8 @@ func (connector *Connector) Poll(ctx context.Context) ([]contracts.TaskEnvelope,
 				next := *highestUpdateID + 1
 				connector.nextOffset = &next
 			}
-			if connector.attachmentDelay == 0 {
+			if connector.attachmentDelay == 0 || connector.attachmentUpdateID != update.UpdateID {
+				connector.attachmentUpdateID = update.UpdateID
 				connector.attachmentDelay = time.Second
 			} else {
 				connector.attachmentDelay = min(connector.attachmentDelay*2, time.Minute)
@@ -336,8 +339,17 @@ func (connector *Connector) buildDisallowedTelegramNoticeEnvelope(
 
 func (connector *Connector) buildEnvelope(ctx context.Context, updateID int64, message telegramMessage, chatID string, actor *string) (*contracts.TaskEnvelope, error) {
 	attachments, err := connector.extractAttachments(ctx, updateID, message)
+	attachmentUnavailable := false
 	if err != nil {
-		return nil, err
+		var fetchErr *attachmentFetchError
+		// The final retry follows the longest delay, about two minutes in. After
+		// that, pass the message on without its file so it cannot block the rest.
+		if ctx.Err() != nil || !errors.As(err, &fetchErr) ||
+			connector.attachmentUpdateID != updateID || connector.attachmentDelay < time.Minute {
+			return nil, err
+		}
+		log.Printf("Telegram attachment skipped after retries: %v update_id=%d", fetchErr, updateID)
+		attachments, attachmentUnavailable = []contracts.AttachmentRef{}, true
 	}
 	content := strings.TrimSpace(message.Text)
 	if content == "" {
@@ -354,12 +366,15 @@ func (connector *Connector) buildEnvelope(ctx context.Context, updateID int64, m
 	}
 	if content == "" {
 		if len(attachments) == 0 {
-			if message.Document == nil {
+			if message.Document == nil && !attachmentUnavailable {
 				return nil, nil
 			}
 		} else if message.Document == nil {
 			content = "[photo attached]"
 		}
+	}
+	if attachmentUnavailable && message.Document == nil {
+		content = strings.TrimSpace(content + "\n\n[photo not downloaded: Telegram download failed]")
 	}
 	if message.Document != nil {
 		documentContext := formatDocumentContent(*message.Document, len(attachments) > 0)
@@ -582,7 +597,7 @@ func (connector *Connector) fetchRaw(ctx context.Context, rawURL string) ([]byte
 		return nil, &attachmentFetchError{stage: "download"}
 	}
 	if int64(len(raw)) > telegramBotDownloadLimitBytes {
-		return nil, errors.New("telegram_document_too_large")
+		return nil, &attachmentFetchError{stage: "too_large"}
 	}
 	return raw, nil
 }

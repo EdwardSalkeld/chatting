@@ -40,6 +40,7 @@ Long-poll Telegram Bot API `getUpdates` and normalize DM/group `message` updates
 - Photo-only messages are accepted with synthesized content `[photo attached]`.
 - Document messages are accepted and preserve Telegram's original filename. Their content includes `[document attached: <filename>]`, including when the document has no caption, so subsequent conversation history identifies the file that was sent.
 - Documents larger than Telegram's 20 MB bot download limit are not downloaded; the task and conversation history instead contain a clear unavailable-document marker.
+- A failed photo or document download is retried for about two minutes. After that the message is delivered with a "not downloaded" marker in place of the file, so later messages are not held up.
 - Location-only messages are accepted with synthesized content that includes latitude, longitude, and a map URL.
 - When a message includes both text and a Telegram `location`, the location block is appended to the text so the worker can reason over both in one prompt.
 - `channel_post` updates from allowlisted channel IDs are ingested normally.
