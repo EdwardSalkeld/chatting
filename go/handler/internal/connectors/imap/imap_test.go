@@ -20,6 +20,17 @@ type retryBroker struct {
 	published int
 }
 
+func TestConfiguredAttachmentDirectory(t *testing.T) {
+	dir := t.TempDir()
+	connector, err := New(Config{Host: "imap.example.com", Port: 993, Username: "bot@example.com", Password: "secret", AttachmentDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if connector.attachmentDir != dir {
+		t.Fatalf("attachment directory = %q, want %q", connector.attachmentDir, dir)
+	}
+}
+
 func (b *retryBroker) EnsureQueue(context.Context, string) error { return nil }
 func (b *retryBroker) PublishJSON(context.Context, string, map[string]any) (string, error) {
 	if b.fail {
@@ -266,10 +277,11 @@ func pollRaw(t *testing.T, uid string, raw string, now time.Time) []contracts.Ta
 }
 
 type fakeClient struct {
-	messages  map[string][]byte
-	loggedOut bool
-	marked    []string
-	failMark  int
+	messages        map[string][]byte
+	loggedOut       bool
+	marked          []string
+	failMark        int
+	searchCriterion string
 }
 
 func (client *fakeClient) Login(username string, password string) error {
@@ -292,6 +304,7 @@ func (client *fakeClient) MarkSeen(uid string) error {
 }
 
 func (client *fakeClient) Search(criterion string) ([]string, error) {
+	client.searchCriterion = criterion
 	uids := make([]string, 0, len(client.messages))
 	for uid := range client.messages {
 		uids = append(uids, uid)

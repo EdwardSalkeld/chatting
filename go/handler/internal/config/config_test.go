@@ -44,6 +44,7 @@ func TestLoadMapsEveryKey(t *testing.T) {
 		"imap_password_env": "IMAP_PASSWORD",
 		"imap_mailbox": "Tasks",
 		"imap_search": "ALL",
+		"imap_attachment_dir": "/srv/imap-attachments",
 		"imap_use_ssl": false,
 		"smtp_host": "smtp.example.com",
 		"smtp_port": 587,
@@ -88,6 +89,7 @@ func TestLoadMapsEveryKey(t *testing.T) {
 	want.IMAPPasswordEnv = "IMAP_PASSWORD"
 	want.IMAPMailbox = "Tasks"
 	want.IMAPSearch = "ALL"
+	want.IMAPAttachmentDir = "/srv/imap-attachments"
 	want.IMAPUseSSL = false
 	want.SMTPHost = "smtp.example.com"
 	want.SMTPPort = 587
