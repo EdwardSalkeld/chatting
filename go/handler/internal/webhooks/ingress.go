@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/EdwardSalkeld/chatting/go/handler/internal/contracts"
@@ -119,5 +120,10 @@ func (c Connector) Poll(ctx context.Context) ([]contracts.TaskEnvelope, error) {
 }
 
 func (c Connector) AckEnvelope(ctx context.Context, id string) error {
-	return c.Store.AckGitHub(ctx, id)
+	if err := c.Store.AckGitHub(ctx, id); err != nil {
+		return err
+	}
+	entry, _ := json.Marshal(map[string]string{"event": "github_webhook_handoff_acknowledged", "envelope_id": id})
+	log.Print(string(entry))
+	return nil
 }

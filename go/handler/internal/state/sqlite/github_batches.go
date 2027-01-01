@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -55,6 +56,7 @@ func (store *Store) PendingGitHubBatched(ctx context.Context, now time.Time, win
 		return nil, err
 	}
 	var ready []contracts.TaskEnvelope
+	var batchLogs []string
 	groups := map[string][]pending{}
 	var order []string
 	for _, item := range items {
@@ -132,10 +134,15 @@ func (store *Store) PendingGitHubBatched(ctx context.Context, now time.Time, win
 		if _, err := tx.ExecContext(ctx, `INSERT INTO github_webhook_pending VALUES (?,?,?)`, batch.ID, string(encoded), formatTimestamp(group[0].created)); err != nil {
 			return nil, err
 		}
+		entry, _ := json.Marshal(map[string]any{"event": "github_webhook_batch_created", "batch_id": batch.ID, "envelope_ids": ids})
+		batchLogs = append(batchLogs, string(entry))
 		ready = append(ready, batch)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
+	}
+	for _, entry := range batchLogs {
+		log.Print(entry)
 	}
 	return ready, nil
 }
