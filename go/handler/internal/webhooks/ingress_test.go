@@ -1,6 +1,7 @@
 package webhooks
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -63,8 +64,15 @@ func TestAtomicReceiptAndPendingRestart(t *testing.T) {
 	if err != nil || len(pending) != 1 || pending[0].ID != id {
 		t.Fatal("retry lost/duplicated pending event", err)
 	}
+	var logs bytes.Buffer
+	oldOutput := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(oldOutput)
 	if err := (Connector{Store: store}).AckEnvelope(ctx, id); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), `"event":"github_webhook_handoff_acknowledged"`) || !strings.Contains(logs.String(), id) {
+		t.Fatalf("handoff not logged: %s", logs.String())
 	}
 	pending, err = store.PendingGitHub(ctx)
 	if err != nil || len(pending) != 0 {

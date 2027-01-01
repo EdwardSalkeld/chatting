@@ -1,9 +1,12 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +14,10 @@ import (
 )
 
 func TestSuccessfulRunBatchesAreDurableAndOwnerSpecific(t *testing.T) {
+	var logs bytes.Buffer
+	oldOutput := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(oldOutput)
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "state.db")
 	store, err := Open(ctx, path)
@@ -53,6 +60,9 @@ func TestSuccessfulRunBatchesAreDurableAndOwnerSpecific(t *testing.T) {
 	}
 	if batch.ID == "" {
 		t.Fatal("missing batch")
+	}
+	if !strings.Contains(logs.String(), `"event":"github_webhook_batch_created"`) || !strings.Contains(logs.String(), batch.ID) || !strings.Contains(logs.String(), `"envelope_ids":[`) {
+		t.Fatalf("batch membership not logged: %s", logs.String())
 	}
 	assigned, err := store.AssignTask(ctx, contracts.NewTaskQueueMessage(batch, "batch", time.Now()))
 	if err != nil || assigned.WorkItemID != owner.WorkItemID {
